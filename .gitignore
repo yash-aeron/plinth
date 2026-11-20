@@ -1,0 +1,38 @@
+# Build outputs & dependencies
+node_modules/
+dist/
+target/
+*.exe
+*.msi
+*.apk
+*.aab
+
+# Local databases & test artifacts
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+.rust-review-results/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# Tauri & Android generated build caches
+src-tauri/gen/android/.gradle/
+src-tauri/gen/android/build/
+src-tauri/gen/android/.kotlin/
+src-tauri/gen/android/app/build/
+src-tauri/gen/android/app/src/main/jniLibs/**/*.so
+src-tauri/gen/android/app/src/main/assets/
+
+# Environment & signing secrets
+.env
+.env.*
+*.jks
+*.keystore
+keystore.properties
+key.properties
