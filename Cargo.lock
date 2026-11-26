@@ -3194,8 +3194,10 @@ name = "plinth"
 version = "0.1.0"
 dependencies = [
  "audio-core",
+ "jni",
  "lan-sync",
  "library-db",
+ "ndk-context",
  "raw-window-handle",
  "serde",
  "serde_json",

@@ -279,17 +279,21 @@ impl LibraryDb {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
-    pub fn get_cover_data_url(&self, hash: &str) -> Result<Option<String>, LibraryError> {
-        let row: Option<(String, Vec<u8>)> = self
-            .conn
+    pub fn get_cover_bytes(&self, hash: &str) -> Result<Option<(String, Vec<u8>)>, LibraryError> {
+        self.conn
             .query_row(
                 "SELECT mime, data FROM covers WHERE hash = ?1",
                 params![hash],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .optional()?;
+            .optional()
+            .map_err(Into::into)
+    }
 
-        Ok(row.map(|(mime, bytes)| format!("data:{mime};base64,{}", BASE64.encode(bytes))))
+    pub fn get_cover_data_url(&self, hash: &str) -> Result<Option<String>, LibraryError> {
+        Ok(self
+            .get_cover_bytes(hash)?
+            .map(|(mime, bytes)| format!("data:{mime};base64,{}", BASE64.encode(bytes))))
     }
 
     pub fn get_waveform(&self, track_id: &str) -> Result<Option<Vec<f32>>, LibraryError> {

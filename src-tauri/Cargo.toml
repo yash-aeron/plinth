@@ -23,3 +23,7 @@ lan-sync = { path = "../crates/lan-sync" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 souvlaki = "0.8"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"

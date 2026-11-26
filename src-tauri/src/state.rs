@@ -419,13 +419,34 @@ impl AppState {
 
     pub fn sync_media_controls(&self, snap: &PlaybackSnapshot, track_opt: Option<&TrackMeta>) {
         if let Ok(mut media) = self.media.lock() {
+            let mut apply_track = |trk: &TrackMeta| {
+                let hash_opt = trk.cover_hash.as_deref();
+                let cover_bytes = if media.needs_cover_push(hash_opt) {
+                    hash_opt.and_then(|h| {
+                        self.db
+                            .lock()
+                            .ok()
+                            .and_then(|db| db.get_cover_bytes(h).ok().flatten())
+                            .map(|(_, bytes)| bytes)
+                    })
+                } else {
+                    None
+                };
+                media.set_metadata_with_cover(
+                    &trk.title,
+                    &trk.artist,
+                    &trk.album,
+                    trk.duration_ms,
+                    hash_opt,
+                    cover_bytes,
+                );
+            };
+
             if let Some(trk) = track_opt {
-                media.set_metadata(&trk.title, &trk.artist, &trk.album, trk.duration_ms);
+                apply_track(trk);
             } else if let Some(ref tid) = snap.track_id {
-                if let Ok(db) = self.db.lock() {
-                    if let Ok(Some(trk)) = db.get_track(tid) {
-                        media.set_metadata(&trk.title, &trk.artist, &trk.album, trk.duration_ms);
-                    }
+                if let Some(trk) = self.db.lock().ok().and_then(|db| db.get_track(tid).ok().flatten()) {
+                    apply_track(&trk);
                 }
             }
             media.set_playback(snap.status, snap.position_ms);
