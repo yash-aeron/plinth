@@ -1,0 +1,20 @@
+[package]
+name = "lan-sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+library-db = { path = "../library-db" }
+audio-core = { path = "../audio-core" }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["io"] }
+mdns-sd = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "rustls-tls"] }
+qrcode = "0.14"
+blake3 = "1"
+getrandom = "0.3"
