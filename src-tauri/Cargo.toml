@@ -1,0 +1,25 @@
+[package]
+name = "plinth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "plinth_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+raw-window-handle = "0.6"
+serde.workspace = true
+serde_json.workspace = true
+audio-core = { path = "../crates/audio-core" }
+library-db = { path = "../crates/library-db" }
+lan-sync = { path = "../crates/lan-sync" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+souvlaki = "0.8"
