@@ -97,6 +97,7 @@ export function PrecisionFader({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
         onKeyDown={(e) => {
           if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
             onChange(Math.min(max, Number((value + step).toFixed(3))));

@@ -1,5 +1,5 @@
 import { ImagePlus, Save, Search, Sparkles, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   pickCoverImage,
   searchOnlineMetadata,
@@ -43,8 +43,11 @@ export function TagEditorModal({
   const [onlineMatches, setOnlineMatches] = useState<OnlineMetadataMatch[]>([]);
   const [lookupNote, setLookupNote] = useState<string | null>(null);
 
+  const commentDirtyRef = useRef(false);
+
   useEffect(() => {
     if (!track) return;
+    commentDirtyRef.current = false;
     setTitle(track.title);
     setArtist(track.artist);
     setAlbum(track.album);
@@ -64,6 +67,11 @@ export function TagEditorModal({
     setOnlineMatches([]);
     setLookupNote(null);
     setApplyingMatchIdx(null);
+  }, [track]);
+
+  useEffect(() => {
+    if (!track || commentDirtyRef.current) return;
+    setComment(initialComment ?? '');
   }, [track, initialComment]);
 
   if (!track) return null;
@@ -114,17 +122,24 @@ export function TagEditorModal({
     setSaving(true);
     setError(null);
     try {
+      const parseOptionalUint = (raw: string, max: number): number | null => {
+        const trimmed = raw.trim();
+        if (!trimmed) return null;
+        const num = Number(trimmed);
+        if (!Number.isFinite(num) || num < 0) return null;
+        return Math.min(max, Math.round(num));
+      };
       await onSave(track.id, {
         title: title.trim() || track.title,
         artist: artist.trim() || track.artist,
         album: album.trim() || track.album,
         albumArtist: albumArtist.trim() || null,
-        trackNumber: trackNumber ? Number(trackNumber) : null,
+        trackNumber: parseOptionalUint(trackNumber, 65535),
         discNumber: null,
-        year: year ? Number(year) : null,
+        year: parseOptionalUint(year, 9999),
         genre: genre.trim() || null,
         composer: composer.trim() || null,
-        bpm: bpm ? Number(bpm) : null,
+        bpm: parseOptionalUint(bpm, 999),
         comment: comment.trim() || null,
         coverImagePath,
       });
@@ -332,7 +347,14 @@ export function TagEditorModal({
           </label>
           <label style={{ gridColumn: '1 / -1' }}>
             <span className="tech-spec-label">Liner Notes / Comment</span>
-            <input style={inputStyle} value={comment} onChange={(e) => setComment(e.target.value)} />
+            <input
+              style={inputStyle}
+              value={comment}
+              onChange={(e) => {
+                commentDirtyRef.current = true;
+                setComment(e.target.value);
+              }}
+            />
           </label>
         </div>
 

@@ -68,8 +68,11 @@ export function WaveformScrubber({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerLeave={() => {
+        onPointerCancel={() => {
           draggingRef.current = false;
+          setHoverSec(null);
+        }}
+        onPointerLeave={() => {
           setHoverSec(null);
         }}
         onKeyDown={(e) => {

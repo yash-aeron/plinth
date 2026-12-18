@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BarChart2, Disc3, FolderPlus, Library, ListMusic, Pencil, Radio, Upload } from 'lucide-react';
 import { EditorialRail, type RailTab } from './components/EditorialRail';
 import { EqualizerRack } from './components/EqualizerRack';
@@ -218,6 +218,7 @@ export function App() {
   const [activeEqPreset, setActiveEqPreset] = useState('Flat');
   const [eqRackOpen, setEqRackOpen] = useState(false);
   const [editingTrack, setEditingTrack] = useState<DisplayTrack | null>(null);
+  const [editingTrackComment, setEditingTrackComment] = useState<string | null>(null);
   const [sleepTimerStatus, setSleepTimerStatus] = useState<SleepTimerStatus>({
     mode: 'off',
     remainingSec: null,
@@ -249,13 +250,18 @@ export function App() {
     setQueue(qDisplay);
     setShuffle(qs.shuffle);
     setRepeatOne(qs.repeatMode === 'one');
-    if (qs.tracks.length > 0 && !currentTrackId) {
-      const idx = qs.currentIndex ?? 0;
-      setCurrentTrackId(qs.tracks[idx]?.id ?? qs.tracks[0].id);
-    } else if (display.length > 0 && !currentTrackId) {
-      setCurrentTrackId(display[0].id);
-    }
-  }, [inTauri, currentTrackId]);
+    setCurrentTrackId((prev) => {
+      if (prev) return prev;
+      if (qs.tracks.length > 0) {
+        const idx = qs.currentIndex ?? 0;
+        return qs.tracks[idx]?.id ?? qs.tracks[0].id;
+      }
+      if (display.length > 0) {
+        return display[0].id;
+      }
+      return prev;
+    });
+  }, [inTauri]);
 
   useEffect(() => {
     void fetchAppStatus().then((status) => {
@@ -275,6 +281,7 @@ export function App() {
       setMuted(snap.muted);
       setSpeed(snap.speed);
       setPitchSemitones(snap.pitchSemitones);
+      setSpeedPitchMode(snap.speedPitchMode);
       setReplayGain(snap.replayGain);
       setCrossfadeMs(snap.crossfadeMs);
       if (snap.trackId) setCurrentTrackId(snap.trackId);
@@ -288,6 +295,7 @@ export function App() {
         setMuted(snap.muted);
         setSpeed(snap.speed);
         setPitchSemitones(snap.pitchSemitones);
+        setSpeedPitchMode(snap.speedPitchMode);
         setReplayGain(snap.replayGain);
         setCrossfadeMs(snap.crossfadeMs);
         if (snap.trackId) setCurrentTrackId(snap.trackId);
@@ -375,24 +383,75 @@ export function App() {
     }
   }, [currentTrack]);
 
+  const waveformsRef = useRef(waveforms);
+  waveformsRef.current = waveforms;
+  const coverUrlsRef = useRef(coverUrls);
+  coverUrlsRef.current = coverUrls;
+
+  const activeTrackId = currentTrack?.id ?? null;
+  const activeCoverHash = currentTrack?.coverHash ?? null;
+
   // Fetch waveform, cover art, and .lrc/embedded lyrics when active track changes.
   useEffect(() => {
-    if (!inTauri || !currentTrack) return;
-    if (!waveforms[currentTrack.id]) {
-      void getWaveform(currentTrack.id).then((peaks) => {
-        if (peaks) setWaveforms((prev) => ({ ...prev, [currentTrack.id]: peaks }));
+    if (!inTauri || !activeTrackId) return;
+    if (activeTrackId.startsWith('remote::')) {
+      setTrackLyrics(null);
+      return;
+    }
+    let cancelled = false;
+    if (!waveformsRef.current[activeTrackId]) {
+      void getWaveform(activeTrackId).then((peaks) => {
+        if (!cancelled && peaks) {
+          setWaveforms((prev) => ({ ...prev, [activeTrackId]: peaks }));
+        }
       });
     }
-    const hash = currentTrack.coverHash;
-    if (hash && !coverUrls[hash]) {
-      void getCoverDataUrl(hash).then((url) => {
-        if (url) setCoverUrls((prev) => ({ ...prev, [hash]: url }));
+    if (activeCoverHash && !coverUrlsRef.current[activeCoverHash]) {
+      void getCoverDataUrl(activeCoverHash).then((url) => {
+        if (!cancelled && url) {
+          setCoverUrls((prev) => ({ ...prev, [activeCoverHash]: url }));
+        }
       });
     }
-    void getTrackLyrics(currentTrack.id)
-      .then(setTrackLyrics)
-      .catch(() => setTrackLyrics(null));
-  }, [inTauri, currentTrack, waveforms, coverUrls]);
+    void getTrackLyrics(activeTrackId)
+      .then((res) => {
+        if (!cancelled) setTrackLyrics(res);
+      })
+      .catch(() => {
+        if (!cancelled) setTrackLyrics(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [inTauri, activeTrackId, activeCoverHash]);
+
+  // Load the edited track's own comment so editing a non-playing track never inherits the active track's comment.
+  useEffect(() => {
+    if (!editingTrack) {
+      setEditingTrackComment(null);
+      return;
+    }
+    if (!inTauri || editingTrack.id.startsWith('remote::')) {
+      setEditingTrackComment(null);
+      return;
+    }
+    if (editingTrack.id === activeTrackId) {
+      setEditingTrackComment(trackLyrics?.comment ?? null);
+      return;
+    }
+    let cancelled = false;
+    setEditingTrackComment(null);
+    void getTrackLyrics(editingTrack.id)
+      .then((res) => {
+        if (!cancelled) setEditingTrackComment(res.comment ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setEditingTrackComment(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [inTauri, editingTrack, activeTrackId, trackLyrics]);
 
   // A-B loop check in Tauri runtime.
   useEffect(() => {
@@ -609,16 +668,19 @@ export function App() {
     [inTauri, autoEnrich, refreshLibrary, libraryTracks],
   );
 
+  const handleImportPathsRef = useRef(handleImportPaths);
+  handleImportPathsRef.current = handleImportPaths;
+
   useEffect(() => {
     if (!inTauri) return;
     const unsubPromise = onWindowFileDrop({
       onHoverChange: setIsDraggingFiles,
-      onDropPaths: (paths) => void handleImportPaths(paths),
+      onDropPaths: (paths) => void handleImportPathsRef.current(paths),
     });
     return () => {
       void unsubPromise.then((u) => u());
     };
-  }, [inTauri, handleImportPaths]);
+  }, [inTauri]);
 
   const handleImportFiles = async () => {
     const picked = await pickAudioFiles();
@@ -779,7 +841,7 @@ export function App() {
       setAbPoints({ a: positionSec, b: null });
     } else if (abPoints.b === null) {
       const start = Math.min(abPoints.a, positionSec);
-      const end = Math.max(abPoints.a + 3, positionSec);
+      const end = Math.max(start + 3, Math.max(abPoints.a, positionSec));
       setAbPoints({ a: start, b: Math.min(currentTrack.durationSec, end) });
     } else {
       setAbPoints({ a: null, b: null });
@@ -894,8 +956,14 @@ export function App() {
                           </button>
                         )}
                         <span>
-                          TRACK {String(currentTrack.trackNumber).padStart(2, '0')} /{' '}
-                          {String(queue.length).padStart(2, '0')}
+                          TRACK{' '}
+                          {String(
+                            (() => {
+                              const qIdx = queue.findIndex((t) => t.id === currentTrack.id);
+                              return qIdx >= 0 ? qIdx + 1 : currentTrack.trackNumber;
+                            })(),
+                          ).padStart(2, '0')}{' '}
+                          / {String(queue.length).padStart(2, '0')}
                         </span>
                         <button
                           type="button"
@@ -1199,7 +1267,7 @@ export function App() {
 
       <TagEditorModal
         track={editingTrack}
-        initialComment={trackLyrics?.comment}
+        initialComment={editingTrackComment}
         onClose={() => setEditingTrack(null)}
         onSave={handleSaveTags}
         onApplyOnlineMatch={handleEnrichTrack}

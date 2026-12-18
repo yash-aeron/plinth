@@ -23,7 +23,10 @@ export function MiniPlayer({
   onNext,
   onExpand,
 }: MiniPlayerProps) {
-  const ratio = track.durationSec > 0 ? (positionSec / track.durationSec) * 100 : 0;
+  const ratio =
+    track.durationSec > 0
+      ? Math.min(100, Math.max(0, (positionSec / track.durationSec) * 100))
+      : 0;
 
   return (
     <div className="mini-deck">

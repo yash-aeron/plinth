@@ -14,7 +14,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { DisplayTrack } from '../components/SleeveArtwork';
 import { formatTime } from '../components/WaveformScrubber';
 import type {
@@ -140,7 +140,12 @@ export function LibraryView({
     { field: 'codec', op: 'equals', value: 'FLAC' },
   ]);
 
+  const didMountSearchRef = useRef(false);
   useEffect(() => {
+    if (!didMountSearchRef.current) {
+      didMountSearchRef.current = true;
+      return;
+    }
     const timer = window.setTimeout(() => {
       onSearch(query);
     }, 120);
