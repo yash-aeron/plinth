@@ -33,10 +33,12 @@ pub struct QueueManager {
     pub current_index: Option<usize>,
     pub shuffle: bool,
     pub repeat_mode: RepeatMode,
+    pub pending_shuffle_next: Option<usize>,
 }
 
 impl QueueManager {
     pub fn set_from_library(&mut self, all_ids: Vec<String>, start_id: &str) {
+        self.pending_shuffle_next = None;
         if let Some(pos) = all_ids.iter().position(|id| id == start_id) {
             self.items = all_ids;
             self.current_index = Some(pos);
@@ -52,56 +54,64 @@ impl QueueManager {
             .map(String::as_str)
     }
 
-    pub fn peek_next_id(&self) -> Option<&str> {
+    pub fn peek_next_index(&mut self) -> Option<usize> {
         if self.items.is_empty() {
             return None;
         }
         let cur = self.current_index?;
         match self.repeat_mode {
-            RepeatMode::One => self.items.get(cur).map(String::as_str),
-            RepeatMode::All => self
-                .items
-                .get((cur + 1) % self.items.len())
-                .map(String::as_str),
-            RepeatMode::Off => self.items.get(cur + 1).map(String::as_str),
+            RepeatMode::One => Some(cur),
+            RepeatMode::All | RepeatMode::Off => {
+                if self.shuffle && self.items.len() > 1 {
+                    if let Some(idx) = self.pending_shuffle_next {
+                        if idx < self.items.len() && idx != cur {
+                            return Some(idx);
+                        }
+                    }
+                    let nanos = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.subsec_nanos() as usize)
+                        .unwrap_or(1);
+                    let mut next = nanos % self.items.len();
+                    if next == cur {
+                        next = (cur + 1) % self.items.len();
+                    }
+                    self.pending_shuffle_next = Some(next);
+                    Some(next)
+                } else if cur + 1 < self.items.len() {
+                    Some(cur + 1)
+                } else if self.repeat_mode == RepeatMode::All {
+                    Some(0)
+                } else {
+                    None
+                }
+            }
         }
+    }
+
+    pub fn peek_next_id(&mut self) -> Option<String> {
+        let idx = self.peek_next_index()?;
+        self.items.get(idx).cloned()
     }
 
     pub fn advance_next(&mut self) -> Option<String> {
         if self.items.is_empty() {
             return None;
         }
-        let cur = self.current_index.unwrap_or(0);
-        if self.repeat_mode == RepeatMode::One {
-            return self.items.get(cur).cloned();
-        }
-        if self.shuffle && self.items.len() > 1 {
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.subsec_nanos() as usize)
-                .unwrap_or(1);
-            let mut next = nanos % self.items.len();
-            if next == cur {
-                next = (cur + 1) % self.items.len();
-            }
-            self.current_index = Some(next);
-            return self.items.get(next).cloned();
-        }
-        if cur + 1 < self.items.len() {
-            self.current_index = Some(cur + 1);
-            return self.items.get(cur + 1).cloned();
-        }
-        if self.repeat_mode == RepeatMode::All {
+        if self.current_index.is_none() {
             self.current_index = Some(0);
-            return self.items.first().cloned();
         }
-        None
+        let next_idx = self.peek_next_index()?;
+        self.pending_shuffle_next = None;
+        self.current_index = Some(next_idx);
+        self.items.get(next_idx).cloned()
     }
 
     pub fn step_prev(&mut self) -> Option<String> {
         if self.items.is_empty() {
             return None;
         }
+        self.pending_shuffle_next = None;
         let cur = self.current_index.unwrap_or(0);
         let prev = if cur > 0 {
             cur - 1
@@ -113,6 +123,7 @@ impl QueueManager {
     }
 
     pub fn play_next(&mut self, track_id: String) {
+        self.pending_shuffle_next = None;
         if let Some(cur) = self.current_index {
             let insert_at = (cur + 1).min(self.items.len());
             self.items.insert(insert_at, track_id);
@@ -133,6 +144,7 @@ impl QueueManager {
         if from >= self.items.len() || to >= self.items.len() || from == to {
             return;
         }
+        self.pending_shuffle_next = None;
         let item = self.items.remove(from);
         self.items.insert(to, item);
         if let Some(cur) = self.current_index {
@@ -152,6 +164,7 @@ impl QueueManager {
         if index >= self.items.len() {
             return;
         }
+        self.pending_shuffle_next = None;
         self.items.remove(index);
         if self.items.is_empty() {
             self.current_index = None;
@@ -378,11 +391,20 @@ impl AppState {
     }
 
     pub fn sync_preload_next(&self) {
+        let stop_after_track = self
+            .sleep_timer
+            .lock()
+            .map(|g| matches!(*g, SleepTimerState::EndOfTrack))
+            .unwrap_or(false);
+        if stop_after_track {
+            self.engine.preload_next(None);
+            return;
+        }
         let next_id = self
             .queue
             .lock()
             .ok()
-            .and_then(|q| q.peek_next_id().map(str::to_string));
+            .and_then(|mut q| q.peek_next_id());
 
         let next_spec = next_id.and_then(|id| {
             let db = self.db.lock().ok()?;
@@ -404,14 +426,23 @@ impl AppState {
         };
         let db = self.db.lock().map_err(|e| e.to_string())?;
         let mut tracks = Vec::with_capacity(ids.len());
-        for id in ids {
+        let mut adjusted_current = None;
+        for (orig_idx, id) in ids.into_iter().enumerate() {
             if let Ok(Some(trk)) = db.get_track(&id) {
+                if current_index == Some(orig_idx) {
+                    adjusted_current = Some(tracks.len());
+                }
                 tracks.push(trk);
+            }
+        }
+        if adjusted_current.is_none() && !tracks.is_empty() {
+            if let Some(orig) = current_index {
+                adjusted_current = Some(orig.min(tracks.len() - 1));
             }
         }
         Ok(QueueSnapshot {
             tracks,
-            current_index,
+            current_index: adjusted_current,
             shuffle,
             repeat_mode,
         })
@@ -465,8 +496,18 @@ impl AppState {
             return;
         }
         if let Ok(mut q) = self.queue.lock() {
-            if let Some(pos) = q.items.iter().position(|id| id == new_track_id) {
+            let expected = q.peek_next_index();
+            if let Some(exp_idx) = expected {
+                if q.items.get(exp_idx).map(String::as_str) == Some(new_track_id) {
+                    q.current_index = Some(exp_idx);
+                    q.pending_shuffle_next = None;
+                } else if let Some(pos) = q.items.iter().position(|id| id == new_track_id) {
+                    q.current_index = Some(pos);
+                    q.pending_shuffle_next = None;
+                }
+            } else if let Some(pos) = q.items.iter().position(|id| id == new_track_id) {
                 q.current_index = Some(pos);
+                q.pending_shuffle_next = None;
             }
         }
         self.sync_preload_next();

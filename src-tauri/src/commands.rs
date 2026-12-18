@@ -59,10 +59,21 @@ pub fn add_music_folder(state: State<'_, AppState>, path: String) -> Result<Vec<
 }
 
 #[tauri::command]
-pub fn remove_music_folder(state: State<'_, AppState>, path: String) -> Result<Vec<String>, String> {
-    let db = state.db.lock().map_err(|e| e.to_string())?;
-    db.remove_folder(&path).map_err(|e| e.to_string())?;
-    db.list_folders().map_err(|e| e.to_string())
+pub fn remove_music_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Vec<String>, String> {
+    let folders = {
+        let db = state.db.lock().map_err(|e| e.to_string())?;
+        db.remove_folder(&path).map_err(|e| e.to_string())?;
+        db.list_folders().map_err(|e| e.to_string())?
+    };
+    state.sync_preload_next();
+    if let Ok(qs) = state.queue_snapshot() {
+        let _ = app.emit("plinth://queue", &qs);
+    }
+    Ok(folders)
 }
 
 #[tauri::command]
@@ -524,6 +535,7 @@ pub fn set_sleep_timer(
         *guard = SleepTimerState::from_spec(spec);
         guard.to_status()
     };
+    state.sync_preload_next();
     let _ = app.emit("plinth://sleep-timer", &status);
     Ok(status)
 }
@@ -566,6 +578,10 @@ pub fn update_track_tags(
         db.upsert_single_scanned_track(&scanned)
             .map_err(|e| e.to_string())?
     };
+    let snap = state.engine.snapshot();
+    if snap.track_id.as_deref() == Some(updated.id.as_str()) {
+        state.sync_media_controls(&snap, Some(&updated));
+    }
     if let Ok(qs) = state.queue_snapshot() {
         let _ = app.emit("plinth://queue", &qs);
     }
@@ -783,8 +799,7 @@ pub async fn mirror_remote_track(
 
     let mut db = state.db.lock().map_err(|e| e.to_string())?;
     db.add_folder(&folder_str).map_err(|e| e.to_string())?;
-    let active = db.list_folders().map_err(|e| e.to_string())?;
-    db.upsert_scanned_batch(&scanned, &active)
+    db.upsert_scanned_entries(&scanned)
         .map_err(|e| e.to_string())?;
 
     let found = db
@@ -832,8 +847,7 @@ pub fn seed_demo_track(app: AppHandle, state: State<'_, AppState>) -> Result<Tra
 
     let mut db = state.db.lock().map_err(|e| e.to_string())?;
     db.add_folder(&folder_str).map_err(|e| e.to_string())?;
-    let active = db.list_folders().map_err(|e| e.to_string())?;
-    db.upsert_scanned_batch(&scanned, &active)
+    db.upsert_scanned_entries(&scanned)
         .map_err(|e| e.to_string())?;
 
     let demo = db
@@ -929,6 +943,10 @@ pub async fn enrich_track_metadata(
             .map_err(|e| e.to_string())?
     };
 
+    let snap = state.engine.snapshot();
+    if snap.track_id.as_deref() == Some(updated.id.as_str()) {
+        state.sync_media_controls(&snap, Some(&updated));
+    }
     if let Ok(qs) = state.queue_snapshot() {
         let _ = app.emit("plinth://queue", &qs);
     }
@@ -1009,11 +1027,10 @@ pub async fn import_local_paths(
                             total: total_files,
                         },
                     );
-                    let src_str = src.to_string_lossy();
                     let already_watched = active_folders
                         .iter()
                         .chain(dirs_to_register.iter())
-                        .any(|f| src_str.starts_with(f.as_str()));
+                        .any(|f| src.starts_with(Path::new(f)));
                     let target = if already_watched {
                         src.clone()
                     } else {

@@ -101,7 +101,8 @@ pub fn run() {
                             if tick % 3 == 0 || playing != was_playing {
                                 let _ = handle.emit("plinth://playback", &snap);
                             }
-                            was_playing = playing || vu.left_peak_db > -59.0;
+                            was_playing =
+                                playing || vu.left_peak_db > -59.0 || vu.right_peak_db > -59.0;
                         }
                         tick = tick.wrapping_add(1);
                     }
