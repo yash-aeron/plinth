@@ -535,7 +535,7 @@ impl AudioEngine {
                         self.shared.set_replay_gain_values(t.rg_track_db, t.rg_album_db);
                         self.shared.seek_base_ms.store(t.start_offset_ms, Ordering::Relaxed);
                         let overshoot = played.saturating_sub(t.boundary_frames);
-                        let _ = self.shared.played_frames.fetch_update(
+                        let _ = self.shared.played_frames.try_update(
                             Ordering::Relaxed,
                             Ordering::Relaxed,
                             |cur| Some(cur.saturating_sub(t.boundary_frames)),
