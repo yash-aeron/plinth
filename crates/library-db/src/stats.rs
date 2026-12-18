@@ -303,9 +303,10 @@ impl LibraryDb {
         let peak_hour = hourly_clock
             .iter()
             .enumerate()
+            .filter(|(_, &v)| v > 0)
             .max_by_key(|(_, &v)| v)
             .map(|(idx, _)| idx as u8)
-            .unwrap_or(20);
+            .unwrap_or(0);
 
         // Streaks & 84-day heatmap computed over all sessions.
         let mut day_totals: HashMap<i64, (u64, u32)> = HashMap::new();
@@ -385,7 +386,7 @@ impl LibraryDb {
              FROM play_sessions ps
              JOIN tracks t ON t.id = ps.track_id
              WHERE ps.started_at_unix >= ?1
-             GROUP BY t.album
+             GROUP BY t.album, COALESCE(t.album_artist, t.artist)
              ORDER BY ms DESC, plays DESC
              LIMIT ?2",
         )?;

@@ -102,9 +102,10 @@ impl LibraryDb {
 
         let mut removed_tracks = 0usize;
         for existing in existing_paths {
+            let existing_path = Path::new(&existing);
             let under_active = active_folders
                 .iter()
-                .any(|f| existing.starts_with(f.as_str()));
+                .any(|f| existing_path.starts_with(Path::new(f)));
             if !under_active || !seen_paths.contains(existing.as_str()) {
                 removed_tracks += tx.execute("DELETE FROM tracks WHERE path = ?1", params![existing])?;
             }
@@ -195,7 +196,11 @@ impl LibraryDb {
         }
 
         // Safe substring fallback for punctuation or mid-word queries.
-        let like = format!("%{trimmed}%");
+        let escaped = trimmed
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let like = format!("%{escaped}%");
         let mut stmt = self.conn.prepare(
             "SELECT id, path, folder, title, artist, album, album_artist,
                     track_number, disc_number, year, genre, composer,
@@ -203,7 +208,8 @@ impl LibraryDb {
                     lossless, bpm, replay_gain_track_db, replay_gain_album_db,
                     cover_hash, sleeve_tint, added_at
              FROM tracks
-             WHERE title LIKE ?1 OR artist LIKE ?1 OR album LIKE ?1 OR COALESCE(genre, '') LIKE ?1 OR codec LIKE ?1 OR path LIKE ?1
+             WHERE title LIKE ?1 ESCAPE '\\' OR artist LIKE ?1 ESCAPE '\\' OR album LIKE ?1 ESCAPE '\\'
+                OR COALESCE(genre, '') LIKE ?1 ESCAPE '\\' OR codec LIKE ?1 ESCAPE '\\' OR path LIKE ?1 ESCAPE '\\'
              ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, COALESCE(track_number, 0)",
         )?;
         let rows = stmt.query_map(params![like], row_to_track)?;
@@ -411,10 +417,14 @@ impl LibraryDb {
         track_ids: &[String],
     ) -> Result<PlaylistDetail, LibraryError> {
         let now = unix_now();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         let clean = name.trim();
         let id = format!(
             "pl-{}",
-            blake3::hash(format!("{clean}-{now}").as_bytes()).to_hex()[..16].to_string()
+            blake3::hash(format!("{clean}-{nanos}").as_bytes()).to_hex()[..16].to_string()
         );
         let tx = self.conn.transaction()?;
         tx.execute(
@@ -422,12 +432,14 @@ impl LibraryDb {
              VALUES (?1, ?2, 0, NULL, ?3)",
             params![id, clean, now],
         )?;
+        let mut inserted = 0u32;
         for (pos, tid) in track_ids.iter().enumerate() {
-            tx.execute(
+            let changed = tx.execute(
                 "INSERT OR IGNORE INTO playlist_tracks(playlist_id, track_id, position)
                  VALUES (?1, ?2, ?3)",
                 params![id, tid, pos as i64],
             )?;
+            inserted += changed as u32;
         }
         tx.commit()?;
         Ok(PlaylistDetail {
@@ -435,7 +447,7 @@ impl LibraryDb {
             name: clean.to_string(),
             is_smart: false,
             rules: None,
-            track_count: track_ids.len() as u32,
+            track_count: inserted,
             updated_at_unix: now,
         })
     }
@@ -446,10 +458,14 @@ impl LibraryDb {
         spec: &SmartPlaylistSpec,
     ) -> Result<PlaylistDetail, LibraryError> {
         let now = unix_now();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         let clean = name.trim();
         let id = format!(
             "smart-{}",
-            blake3::hash(format!("{clean}-{now}").as_bytes()).to_hex()[..14].to_string()
+            blake3::hash(format!("{clean}-{nanos}").as_bytes()).to_hex()[..14].to_string()
         );
         let rules_json = serde_json::to_string(spec)?;
         self.conn.execute(

@@ -412,7 +412,10 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
 }
 
 fn parse_db_value(raw: &str) -> Option<f32> {
-    let cleaned = raw.split_whitespace().next()?.trim_end_matches("dB");
+    let cleaned = raw
+        .split_whitespace()
+        .next()?
+        .trim_end_matches(|c: char| c.is_ascii_alphabetic());
     cleaned.parse::<f32>().ok()
 }
 

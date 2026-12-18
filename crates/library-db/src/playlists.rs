@@ -181,8 +181,12 @@ pub fn compile_smart_where(spec: &SmartPlaylistSpec, now_unix: i64) -> (String, 
                 };
                 match rule.op {
                     SmartOp::Contains => {
-                        clauses.push(format!("{col} LIKE ? COLLATE NOCASE"));
-                        params.push(rusqlite::types::Value::Text(format!("%{val}%")));
+                        let escaped = val
+                            .replace('\\', "\\\\")
+                            .replace('%', "\\%")
+                            .replace('_', "\\_");
+                        clauses.push(format!("{col} LIKE ? ESCAPE '\\' COLLATE NOCASE"));
+                        params.push(rusqlite::types::Value::Text(format!("%{escaped}%")));
                     }
                     SmartOp::NotEquals => {
                         clauses.push(format!("{col} != ? COLLATE NOCASE"));

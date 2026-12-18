@@ -259,7 +259,7 @@ pub fn enrich_scanned_track(
         genre: candidate.genre.clone().or_else(|| scanned.meta.genre.clone()),
         composer: scanned.meta.composer.clone(),
         bpm: scanned.meta.bpm,
-        comment: None,
+        comment: crate::lyrics::load_track_lyrics(Path::new(&scanned.meta.path)).comment,
         cover_image_path: None,
     };
 
