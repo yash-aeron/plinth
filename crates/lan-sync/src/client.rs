@@ -188,7 +188,7 @@ where
     ));
 
     validate_track_id(track_id)?;
-    let existing_len = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+    let mut existing_len = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
     let client = blocking_client()?;
     let base_url = format_peer_base_url(&peer.address, peer.port)?;
     let url = format!("{base_url}/api/tracks/{track_id}/download");
@@ -201,6 +201,15 @@ where
     }
 
     let mut resp = req.send().map_err(|e| SyncError::Network(e.to_string()))?;
+    if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && existing_len > 0 {
+        let _ = fs::remove_file(&part_path);
+        existing_len = 0;
+        resp = client
+            .get(&url)
+            .header(AUTHORIZATION, format!("Bearer {}", peer.token))
+            .send()
+            .map_err(|e| SyncError::Network(e.to_string()))?;
+    }
     if !resp.status().is_success() {
         return Err(SyncError::Network(format!(
             "download failed with status {}",

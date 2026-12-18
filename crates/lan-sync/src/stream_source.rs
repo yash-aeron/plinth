@@ -78,6 +78,12 @@ impl HttpRangeMediaSource {
                 resp.status()
             )));
         }
+        if offset > 0 && resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+            return Err(io::Error::other(format!(
+                "expected 206 Partial Content for offset {offset}, got {}",
+                resp.status()
+            )));
+        }
         let max_bytes = CHUNK_SIZE * 2;
         let mut buf = Vec::with_capacity(CHUNK_SIZE.min(max_bytes));
         resp.take(max_bytes as u64).read_to_end(&mut buf)?;

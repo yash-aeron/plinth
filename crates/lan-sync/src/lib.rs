@@ -303,9 +303,18 @@ impl LanSyncService {
     }
 
     pub fn get_paired_record(&self, device_id: &str) -> Result<PairedPeerRecord, SyncError> {
-        let db = self.db.lock().map_err(|e| SyncError::Network(e.to_string()))?;
-        db.get_paired_peer(device_id)?
-            .ok_or_else(|| SyncError::Pairing(format!("peer {device_id} is not paired")))
+        let mut record = {
+            let db = self.db.lock().map_err(|e| SyncError::Network(e.to_string()))?;
+            db.get_paired_peer(device_id)?
+                .ok_or_else(|| SyncError::Pairing(format!("peer {device_id} is not paired")))?
+        };
+        if let Ok(peers) = self.discovery.peers.lock() {
+            if let Some(live) = peers.get(device_id) {
+                record.address = live.address.clone();
+                record.port = live.port;
+            }
+        }
+        Ok(record)
     }
 
     pub fn sync_with_peer(&self, device_id: &str) -> Result<MergeSummary, SyncError> {
