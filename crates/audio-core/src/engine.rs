@@ -49,6 +49,15 @@ enum DecoderCmd {
     Stop,
 }
 
+struct PendingTransition {
+    boundary_frames: u64,
+    track_id: String,
+    duration_ms: u64,
+    start_offset_ms: u64,
+    rg_track_db: Option<f32>,
+    rg_album_db: Option<f32>,
+}
+
 struct SharedState {
     is_playing: AtomicBool,
     muted: AtomicBool,
@@ -70,6 +79,7 @@ struct SharedState {
     duration_ms: AtomicU64,
     output_rate: AtomicU32,
     played_frames: AtomicU64,
+    played_source_us: AtomicU64,
     seek_base_ms: AtomicU64,
 
     vu_left_bits: AtomicU32,
@@ -77,7 +87,7 @@ struct SharedState {
     vu_left_peak_bits: AtomicU32,
     vu_right_peak_bits: AtomicU32,
 
-    transitions: Mutex<VecDeque<(u64, String, Option<f32>, Option<f32>)>>,
+    transitions: Mutex<VecDeque<PendingTransition>>,
     events: Mutex<VecDeque<EngineEvent>>,
 }
 
@@ -104,6 +114,7 @@ impl SharedState {
             duration_ms: AtomicU64::new(0),
             output_rate: AtomicU32::new(output_rate),
             played_frames: AtomicU64::new(0),
+            played_source_us: AtomicU64::new(0),
             seek_base_ms: AtomicU64::new(0),
             vu_left_bits: AtomicU32::new(floor_bits),
             vu_right_bits: AtomicU32::new(floor_bits),
@@ -286,6 +297,7 @@ impl AudioEngine {
         self.shared.duration_ms.store(duration_ms, Ordering::Relaxed);
         self.shared.seek_base_ms.store(0, Ordering::Relaxed);
         self.shared.played_frames.store(0, Ordering::Relaxed);
+        self.shared.played_source_us.store(0, Ordering::Relaxed);
         self.shared.set_replay_gain_values(rg_track_db, rg_album_db);
         self.shared.is_playing.store(true, Ordering::Relaxed);
         self.shared.flush_ring.store(true, Ordering::Release);
@@ -317,6 +329,7 @@ impl AudioEngine {
         self.shared.duration_ms.store(duration_ms, Ordering::Relaxed);
         self.shared.seek_base_ms.store(0, Ordering::Relaxed);
         self.shared.played_frames.store(0, Ordering::Relaxed);
+        self.shared.played_source_us.store(0, Ordering::Relaxed);
         self.shared.set_replay_gain_values(rg_track_db, rg_album_db);
         self.shared.is_playing.store(true, Ordering::Relaxed);
         self.shared.flush_ring.store(true, Ordering::Release);
@@ -357,9 +370,13 @@ impl AudioEngine {
         self.shared.flush_ring.store(true, Ordering::Release);
         self.shared.seek_base_ms.store(0, Ordering::Relaxed);
         self.shared.played_frames.store(0, Ordering::Relaxed);
+        self.shared.played_source_us.store(0, Ordering::Relaxed);
         self.shared.duration_ms.store(0, Ordering::Relaxed);
         if let Ok(mut guard) = self.shared.current_track_id.lock() {
             *guard = None;
+        }
+        if let Ok(mut tr) = self.shared.transitions.lock() {
+            tr.clear();
         }
         let _ = self.cmd_tx.send(DecoderCmd::Stop);
     }
@@ -367,7 +384,11 @@ impl AudioEngine {
     pub fn seek_ms(&self, ms: u64) {
         self.shared.seek_base_ms.store(ms, Ordering::Relaxed);
         self.shared.played_frames.store(0, Ordering::Relaxed);
+        self.shared.played_source_us.store(0, Ordering::Relaxed);
         self.shared.flush_ring.store(true, Ordering::Release);
+        if let Ok(mut tr) = self.shared.transitions.lock() {
+            tr.clear();
+        }
         let _ = self.cmd_tx.send(DecoderCmd::SeekMs(ms));
     }
 
@@ -452,10 +473,8 @@ impl AudioEngine {
             PlaybackStatus::Paused
         };
 
-        let rate = self.shared.output_rate.load(Ordering::Relaxed).max(1) as u64;
-        let frames = self.shared.played_frames.load(Ordering::Relaxed);
         let speed = f32::from_bits(self.shared.speed_bits.load(Ordering::Relaxed));
-        let elapsed_ms = ((frames * 1000) as f64 * speed as f64 / rate as f64).round() as u64;
+        let elapsed_ms = self.shared.played_source_us.load(Ordering::Relaxed) / 1000;
         let duration_ms = self.shared.duration_ms.load(Ordering::Relaxed);
         let pos_ms = self
             .shared
@@ -502,19 +521,34 @@ impl AudioEngine {
     }
 
     pub fn drain_events(&self) -> Vec<EngineEvent> {
-        let played = self.shared.played_frames.load(Ordering::Relaxed);
+        let mut played = self.shared.played_frames.load(Ordering::Relaxed);
+        let rate = self.shared.output_rate.load(Ordering::Relaxed).max(1) as u64;
+        let speed = f32::from_bits(self.shared.speed_bits.load(Ordering::Relaxed)).clamp(0.5, 2.0);
         if let Ok(mut tr) = self.shared.transitions.lock() {
-            while let Some((boundary, _, _, _)) = tr.front() {
-                if played >= *boundary {
-                    if let Some((_, next_id, rg_t, rg_a)) = tr.pop_front() {
+            while let Some(front) = tr.front() {
+                if played >= front.boundary_frames {
+                    if let Some(t) = tr.pop_front() {
                         if let Ok(mut guard) = self.shared.current_track_id.lock() {
-                            *guard = Some(next_id.clone());
+                            *guard = Some(t.track_id.clone());
                         }
-                        self.shared.set_replay_gain_values(rg_t, rg_a);
-                        self.shared.seek_base_ms.store(0, Ordering::Relaxed);
-                        self.shared.played_frames.store(0, Ordering::Relaxed);
+                        self.shared.duration_ms.store(t.duration_ms, Ordering::Relaxed);
+                        self.shared.set_replay_gain_values(t.rg_track_db, t.rg_album_db);
+                        self.shared.seek_base_ms.store(t.start_offset_ms, Ordering::Relaxed);
+                        let overshoot = played.saturating_sub(t.boundary_frames);
+                        let _ = self.shared.played_frames.fetch_update(
+                            Ordering::Relaxed,
+                            Ordering::Relaxed,
+                            |cur| Some(cur.saturating_sub(t.boundary_frames)),
+                        );
+                        let overshoot_us = ((overshoot as f64 * 1_000_000.0 * speed as f64)
+                            / rate as f64)
+                            .round() as u64;
                         self.shared
-                            .push_event(EngineEvent::TrackTransitioned { track_id: next_id });
+                            .played_source_us
+                            .store(overshoot_us, Ordering::Relaxed);
+                        played = overshoot;
+                        self.shared
+                            .push_event(EngineEvent::TrackTransitioned { track_id: t.track_id });
                     }
                 } else {
                     break;
@@ -530,7 +564,7 @@ impl AudioEngine {
     }
 }
 
-fn write_audio_f32<C: Consumer<Item = f32>>(
+fn write_audio_f32<C: Consumer<Item = f32> + Observer>(
     out: &mut [f32],
     channels: u16,
     output_rate: u32,
@@ -593,8 +627,14 @@ fn write_audio_f32<C: Consumer<Item = f32>>(
     let mut played_count = 0u64;
 
     for frame in out.chunks_exact_mut(ch) {
-        let raw_l = cons.try_pop().unwrap_or(0.0);
-        let raw_r = cons.try_pop().unwrap_or(0.0);
+        let (raw_l, raw_r) = if cons.occupied_len() >= 2 {
+            let l = cons.try_pop().unwrap_or(0.0);
+            let r = cons.try_pop().unwrap_or(0.0);
+            played_count += 1;
+            (l, r)
+        } else {
+            (0.0, 0.0)
+        };
         let (eq_l, eq_r) = eq.process_sample(raw_l, raw_r);
         let l = eq_l * gain;
         let r = eq_r * gain;
@@ -607,11 +647,15 @@ fn write_audio_f32<C: Consumer<Item = f32>>(
         }
         sum_l += l * l;
         sum_r += r * r;
-        played_count += 1;
     }
 
     if played_count > 0 {
-        shared.played_frames.fetch_add(frames as u64, Ordering::Relaxed);
+        shared.played_frames.fetch_add(played_count, Ordering::Relaxed);
+        let speed = f32::from_bits(shared.speed_bits.load(Ordering::Relaxed)).clamp(0.5, 2.0);
+        let delta_us = ((played_count as f64 * 1_000_000.0 * speed as f64)
+            / output_rate.max(1) as f64)
+            .round() as u64;
+        shared.played_source_us.fetch_add(delta_us, Ordering::Relaxed);
         let rms_l = (sum_l / frames as f32).sqrt().max(1e-6);
         let rms_r = (sum_r / frames as f32).sqrt().max(1e-6);
         let db_l = (20.0 * rms_l.log10()).clamp(-60.0, 3.0);
@@ -629,6 +673,8 @@ fn write_audio_f32<C: Consumer<Item = f32>>(
         shared
             .vu_right_peak_bits
             .store(next_pr.to_bits(), Ordering::Relaxed);
+    } else if frames > 0 {
+        decay_vu(shared);
     }
 }
 
@@ -840,7 +886,14 @@ fn decoder_loop<P: Producer<Item = f32> + Observer>(
         }
 
         if pending_offset < pending_samples.len() {
-            let written = prod.push_slice(&pending_samples[pending_offset..]);
+            let slice = &pending_samples[pending_offset..];
+            let even_vacant = prod.vacant_len() & !1;
+            let to_push = slice.len().min(even_vacant) & !1;
+            let written = if to_push > 0 {
+                prod.push_slice(&slice[..to_push])
+            } else {
+                0
+            };
             pending_offset += written;
             pushed_frames += (written / 2) as u64;
             if pending_offset < pending_samples.len() {
@@ -908,26 +961,40 @@ fn decoder_loop<P: Producer<Item = f32> + Observer>(
                     }
                     cf.next_buf.drain(..mix_frames * 2);
 
+                    let mut leftover_next_buf: Option<Vec<f32>> = None;
                     if cf.fade_pos_frames >= cf.fade_total_frames {
                         let finished_cf = crossfade.take().unwrap();
-                        shared
-                            .duration_ms
-                            .store(finished_cf.next_stream.duration_ms, Ordering::Relaxed);
+                        let start_offset_ms = (finished_cf.fade_pos_frames * 1000) / out_rate as u64;
                         if let Ok(mut tr) = shared.transitions.lock() {
-                            tr.push_back((
-                                pushed_frames + (mix_frames as u64),
-                                finished_cf.next_spec.track_id,
-                                finished_cf.next_spec.rg_track_db,
-                                finished_cf.next_spec.rg_album_db,
-                            ));
+                            tr.push_back(PendingTransition {
+                                boundary_frames: pushed_frames + (mix_frames as u64),
+                                track_id: finished_cf.next_spec.track_id,
+                                duration_ms: finished_cf.next_stream.duration_ms,
+                                start_offset_ms,
+                                rg_track_db: finished_cf.next_spec.rg_track_db,
+                                rg_album_db: finished_cf.next_spec.rg_album_db,
+                            });
+                        }
+                        if !finished_cf.next_buf.is_empty() {
+                            leftover_next_buf = Some(finished_cf.next_buf);
                         }
                         pushed_frames = 0;
                         stretcher.reset();
                         current = Some(finished_cf.next_stream);
                     }
+
+                    if let Some(extra) = leftover_next_buf {
+                        chunk.extend_from_slice(&extra);
+                    }
                 }
 
-                let written = prod.push_slice(&chunk);
+                let even_vacant = prod.vacant_len() & !1;
+                let to_push = chunk.len().min(even_vacant) & !1;
+                let written = if to_push > 0 {
+                    prod.push_slice(&chunk[..to_push])
+                } else {
+                    0
+                };
                 pushed_frames += (written / 2) as u64;
                 if written < chunk.len() {
                     pending_samples = chunk;
@@ -936,16 +1003,20 @@ fn decoder_loop<P: Producer<Item = f32> + Observer>(
             }
             Ok(None) => {
                 if let Some(finished_cf) = crossfade.take() {
-                    shared
-                        .duration_ms
-                        .store(finished_cf.next_stream.duration_ms, Ordering::Relaxed);
+                    let start_offset_ms = (finished_cf.fade_pos_frames * 1000) / out_rate as u64;
                     if let Ok(mut tr) = shared.transitions.lock() {
-                        tr.push_back((
-                            pushed_frames,
-                            finished_cf.next_spec.track_id,
-                            finished_cf.next_spec.rg_track_db,
-                            finished_cf.next_spec.rg_album_db,
-                        ));
+                        tr.push_back(PendingTransition {
+                            boundary_frames: pushed_frames,
+                            track_id: finished_cf.next_spec.track_id,
+                            duration_ms: finished_cf.next_stream.duration_ms,
+                            start_offset_ms,
+                            rg_track_db: finished_cf.next_spec.rg_track_db,
+                            rg_album_db: finished_cf.next_spec.rg_album_db,
+                        });
+                    }
+                    if !finished_cf.next_buf.is_empty() {
+                        pending_samples = finished_cf.next_buf;
+                        pending_offset = 0;
                     }
                     pushed_frames = 0;
                     stretcher.reset();
@@ -957,16 +1028,15 @@ fn decoder_loop<P: Producer<Item = f32> + Observer>(
                     if let Some(spec) = preloaded_next.take() {
                         match OpenedStream::open(&spec.path) {
                             Ok(next_stream) => {
-                                shared
-                                    .duration_ms
-                                    .store(next_stream.duration_ms, Ordering::Relaxed);
                                 if let Ok(mut tr) = shared.transitions.lock() {
-                                    tr.push_back((
-                                        pushed_frames,
-                                        spec.track_id,
-                                        spec.rg_track_db,
-                                        spec.rg_album_db,
-                                    ));
+                                    tr.push_back(PendingTransition {
+                                        boundary_frames: pushed_frames,
+                                        track_id: spec.track_id,
+                                        duration_ms: next_stream.duration_ms,
+                                        start_offset_ms: 0,
+                                        rg_track_db: spec.rg_track_db,
+                                        rg_album_db: spec.rg_album_db,
+                                    });
                                 }
                                 pushed_frames = 0;
                                 stretcher.reset();
@@ -981,7 +1051,7 @@ fn decoder_loop<P: Producer<Item = f32> + Observer>(
                 }
                 if has_output {
                     let mut preempted = false;
-                    while !prod.is_empty() && shared.is_playing.load(Ordering::Relaxed) {
+                    while !prod.is_empty() {
                         if !cmd_rx.is_empty() {
                             preempted = true;
                             break;
