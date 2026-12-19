@@ -695,8 +695,6 @@ pub async fn pair_lan_peer(
     port: u16,
     pin: String,
 ) -> Result<LanPeer, String> {
-    let svc_ptr = &state.sync_service as *const lan_sync::LanSyncService as usize;
-    let _ = svc_ptr;
     // Run blocking HTTP client strictly on a plain OS thread outside Tokio.
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::scope(|s| {
@@ -1145,6 +1143,7 @@ fn copy_unique_audio_file(src: &Path, dest_dir: &Path) -> std::io::Result<PathBu
                 return Ok(candidate);
             }
         }
+        return Err(std::io::Error::other("too many files with the same name in the import folder"));
     }
 
     fs::copy(src, &direct)?;

@@ -202,7 +202,8 @@ pub fn download_artwork(url: &str) -> Option<(Vec<u8>, String)> {
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_ascii_lowercase);
-    let bytes = resp.bytes().ok()?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(resp, MAX_COVER_BYTES as u64 + 1), &mut bytes).ok()?;
     if bytes.is_empty() || bytes.len() > MAX_COVER_BYTES {
         return None;
     }

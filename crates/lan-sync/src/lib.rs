@@ -357,7 +357,9 @@ impl LanSyncService {
             .into_iter()
             .find(|t| t.id == track_id)
             .ok_or_else(|| SyncError::Network(format!("remote track not found: {track_id}")))?;
-        let safe_name = sanitize_filename(&info.file_name);
+        // Prefix with the track id so same-named files from different albums never overwrite each other.
+        let id_prefix: String = track_id.chars().take(8).collect();
+        let safe_name = format!("{id_prefix}-{}", sanitize_filename(&info.file_name));
         let dest = dest_dir.join(&safe_name);
         let valid_child = dest.parent() == Some(dest_dir)
             && matches!(
@@ -429,7 +431,17 @@ fn sanitize_filename(name: &str) -> String {
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
         return "track.audio".to_string();
     }
-    trimmed.chars().take(180).collect()
+    let stem = trimmed.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit());
+    let name: String = trimmed.chars().take(180).collect();
+    if reserved {
+        format!("_{name}")
+    } else {
+        name
+    }
 }
 
 pub(crate) fn generate_pin_code() -> ActivePin {
@@ -580,7 +592,7 @@ mod tests {
         // Resumable download: pre-seed partial 1024 bytes
         let dl_dir = std::env::temp_dir().join("plinth_lan_dl");
         let _ = std::fs::create_dir_all(&dl_dir);
-        let part = dl_dir.join("plinth_lan_test.wav.part");
+        let part = dl_dir.join("trk-lan-".to_string() + "-" + &wav_path.file_name().unwrap().to_string_lossy() + ".part");
         let full_bytes = std::fs::read(&wav_path).unwrap();
         std::fs::write(&part, &full_bytes[..1024]).unwrap();
 
@@ -607,6 +619,8 @@ mod tests {
         assert_eq!(sanitize_filename("../../Windows/System32/evil.exe"), "Windows_System32_evil.exe");
         assert_eq!(sanitize_filename(".."), "track.audio");
         assert_eq!(sanitize_filename("track\0name.flac"), "track_name.flac");
+        assert_eq!(sanitize_filename("CON.flac"), "_CON.flac");
+        assert_eq!(sanitize_filename("com1.mp3"), "_com1.mp3");
 
         assert!(client::format_peer_base_url("192.168.1.10", 48910).is_ok());
         assert_eq!(

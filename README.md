@@ -4,6 +4,26 @@
 
 Built with **Tauri v2**, a pure-Rust audio/database/sync workspace, and a **React + TypeScript** frontend styled around physical hi-fi hardware aesthetics (**Warm Paper** light mode and **Warm Espresso** dark mode with subtle album-sleeve color tinting).
 
+**Download:** grab the Windows installer (`.exe` or `.msi`) from the [latest release](https://github.com/yash-aeron/plinth/releases/latest).
+
+---
+
+## Screenshots
+
+> Captured from the browser-preview build, which uses the bundled mock catalog (not a real library or real listening data).
+
+| Now Playing — Warm Paper | Now Playing — Warm Espresso |
+|---|---|
+| ![Now Playing in Warm Paper](docs/screenshots/01-now-playing-paper.png) | ![Now Playing in Warm Espresso](docs/screenshots/02-now-playing-espresso.png) |
+
+| Equalizer & Signal Rack | Library |
+|---|---|
+| ![10-band equalizer and signal rack](docs/screenshots/03-equalizer-rack.png) | ![Library browser](docs/screenshots/04-library.png) |
+
+| Listening Report | LAN Sync |
+|---|---|
+| ![Private listening statistics](docs/screenshots/05-stats.png) | ![LAN sync pairing](docs/screenshots/06-lan-sync.png) |
+
 ---
 
 ## Key Capabilities

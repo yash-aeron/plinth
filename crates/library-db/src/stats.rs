@@ -838,9 +838,12 @@ impl LibraryDb {
 
         let tx = self.conn.transaction()?;
         let mut summary = MergeSummary::default();
+        // A peer must not be able to pin a playlist forever with a far-future timestamp.
+        let max_ts = unix_now().saturating_add(86_400);
 
         // Conflict-free LWW merge for playlists based on updated_at_unix.
         for pl in &incoming.playlists {
+            let remote_updated = pl.updated_at_unix.min(max_ts);
             let local_updated: Option<i64> = tx
                 .query_row(
                     "SELECT updated_at FROM playlists WHERE id = ?1",
@@ -849,7 +852,7 @@ impl LibraryDb {
                 )
                 .optional()?;
 
-            if local_updated.map(|u| pl.updated_at_unix > u).unwrap_or(true) {
+            if local_updated.map(|u| remote_updated > u).unwrap_or(true) {
                 let rules_json = pl
                     .rules
                     .as_ref()
@@ -867,7 +870,7 @@ impl LibraryDb {
                         pl.name,
                         if pl.is_smart { 1i64 } else { 0i64 },
                         rules_json,
-                        pl.updated_at_unix,
+                        remote_updated,
                     ],
                 )?;
 

@@ -218,6 +218,18 @@ where
     }
 
     let is_partial = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+    if is_partial {
+        let expected = format!("bytes {existing_len}-");
+        let starts_ok = resp
+            .headers()
+            .get(CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim().starts_with(&expected));
+        if !starts_ok {
+            let _ = fs::remove_file(&part_path);
+            return Err(SyncError::Network("peer returned a mismatched byte range".into()));
+        }
+    }
     let total_bytes = if is_partial {
         resp.headers()
             .get(CONTENT_RANGE)
