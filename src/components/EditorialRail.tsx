@@ -24,6 +24,11 @@ interface EditorialRailProps {
   currentTrack: DisplayTrack;
   positionSec: number;
   lyrics: TrackLyrics | null;
+  canImportLyrics?: boolean;
+  fetchingLyrics?: boolean;
+  lyricsError?: string | null;
+  onImportLyrics?: () => void;
+  onFetchLyricsOnline?: () => void;
   onSelectTrack: (trackId: string) => void;
   onMoveQueueItem: (index: number, delta: -1 | 1) => void;
   onRemoveQueueItem: (index: number) => void;
@@ -72,6 +77,11 @@ export function EditorialRail({
   currentTrack,
   positionSec,
   lyrics,
+  canImportLyrics = false,
+  fetchingLyrics = false,
+  lyricsError = null,
+  onImportLyrics,
+  onFetchLyricsOnline,
   onSelectTrack,
   onMoveQueueItem,
   onRemoveQueueItem,
@@ -103,7 +113,7 @@ export function EditorialRail({
   const syncedLines = lyrics && lyrics.synced.length > 0 ? lyrics.synced : currentTrack.lyrics;
   const activeLyricIndex = syncedLines.reduce((acc, line, idx) => {
     return line.timeSec <= positionSec ? idx : acc;
-  }, 0);
+  }, -1);
 
   useEffect(() => {
     if (activeTab === 'lyrics' && !showLinerNotes && activeLyricRef.current) {
@@ -285,7 +295,7 @@ export function EditorialRail({
 
         {activeTab === 'lyrics' && (
           <div>
-            <div className="signal-label-row" style={{ marginBottom: 12 }}>
+            <div className="signal-label-row" style={{ marginBottom: 12, gap: 6, flexWrap: 'wrap' }}>
               <span>
                 {showLinerNotes
                   ? 'Sleeve Notes'
@@ -293,14 +303,44 @@ export function EditorialRail({
                     ? `Lyrics (${lyrics.source})`
                     : 'Synced .LRC'}
               </span>
-              <button
-                type="button"
-                className="hardware-pill"
-                onClick={() => setShowLinerNotes((v) => !v)}
-              >
-                {showLinerNotes ? 'View Lyrics' : 'Liner Notes'}
-              </button>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                {!showLinerNotes && canImportLyrics && onFetchLyricsOnline && (
+                  <button
+                    type="button"
+                    className="hardware-pill"
+                    disabled={fetchingLyrics}
+                    onClick={onFetchLyricsOnline}
+                  >
+                    {fetchingLyrics ? 'Searching...' : 'Fetch Online'}
+                  </button>
+                )}
+                {!showLinerNotes && canImportLyrics && onImportLyrics && (
+                  <button
+                    type="button"
+                    className="hardware-pill"
+                    onClick={onImportLyrics}
+                  >
+                    Import .LRC
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="hardware-pill"
+                  onClick={() => setShowLinerNotes((v) => !v)}
+                >
+                  {showLinerNotes ? 'View Lyrics' : 'Liner Notes'}
+                </button>
+              </div>
             </div>
+
+            {!showLinerNotes && lyricsError && (
+              <p
+                className="font-mono"
+                style={{ fontSize: 11, color: 'var(--accent)', margin: '0 0 10px' }}
+              >
+                {lyricsError}
+              </p>
+            )}
 
             {showLinerNotes ? (
               <p
@@ -359,10 +399,35 @@ export function EditorialRail({
               >
                 {lyrics.unsynced}
               </pre>
-            ) : (
-              <p className="font-mono" style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
-                No sidecar .lrc or embedded lyrics found for this track.
+            ) : fetchingLyrics ? (
+              <p className="font-mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                Searching LRCLIB for synced lyrics...
               </p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'flex-start' }}>
+                <p className="font-mono" style={{ fontSize: 11, color: 'var(--text-tertiary)', margin: 0 }}>
+                  No sidecar .lrc or embedded lyrics found for this track.
+                </p>
+                {canImportLyrics && (
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    {onFetchLyricsOnline && (
+                      <button
+                        type="button"
+                        className="hardware-pill is-active"
+                        disabled={fetchingLyrics}
+                        onClick={onFetchLyricsOnline}
+                      >
+                        Fetch Online Lyrics
+                      </button>
+                    )}
+                    {onImportLyrics && (
+                      <button type="button" className="hardware-pill" onClick={onImportLyrics}>
+                        Import .LRC File
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
           </div>
         )}

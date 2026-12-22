@@ -17,6 +17,7 @@ import {
   deletePlaylist,
   enrichTrackMetadata,
   fetchAppStatus,
+  fetchTrackLyricsOnline,
   getAlbums,
   getArtists,
   getCoverDataUrl,
@@ -32,6 +33,7 @@ import {
   getTracksInFolder,
   getWaveform,
   importLocalPaths,
+  importTrackLyrics,
   isTauriRuntime,
   listEqPresets,
   listMusicFolders,
@@ -47,6 +49,7 @@ import {
   onWaveformReady,
   onWindowFileDrop,
   pickAudioFiles,
+  pickLyricsFile,
   pickMusicFolders,
   playTrack,
   prevTrack,
@@ -195,6 +198,11 @@ export function App() {
   const [waveforms, setWaveforms] = useState<Record<string, number[]>>({});
   const [coverUrls, setCoverUrls] = useState<Record<string, string>>({});
   const [trackLyrics, setTrackLyrics] = useState<TrackLyrics | null>(null);
+  const [fetchingLyrics, setFetchingLyrics] = useState(false);
+  const [lyricsError, setLyricsError] = useState<string | null>(null);
+  const [lyricsLoadedForId, setLyricsLoadedForId] = useState<string | null>(null);
+  const prevLyricsTrackIdRef = useRef<string | null>(null);
+  const autoFetchedLyricsIdsRef = useRef<Set<string>>(new Set());
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [positionSec, setPositionSec] = useState(inTauri ? 0 : 42);
@@ -391,12 +399,35 @@ export function App() {
   const activeTrackId = currentTrack?.id ?? null;
   const activeCoverHash = currentTrack?.coverHash ?? null;
 
+  const refreshActiveLyrics = useCallback(async () => {
+    if (!inTauri || !activeTrackId || activeTrackId.startsWith('remote::')) return;
+    try {
+      const res = await getTrackLyrics(activeTrackId);
+      setTrackLyrics(res);
+      setLyricsError(null);
+      setLyricsLoadedForId(activeTrackId);
+    } catch {
+      setTrackLyrics(null);
+      setLyricsLoadedForId(activeTrackId);
+    }
+  }, [inTauri, activeTrackId]);
+
   // Fetch waveform, cover art, and .lrc/embedded lyrics when active track changes.
   useEffect(() => {
     if (!inTauri || !activeTrackId) return;
     if (activeTrackId.startsWith('remote::')) {
+      prevLyricsTrackIdRef.current = activeTrackId;
       setTrackLyrics(null);
+      setLyricsError(null);
+      setLyricsLoadedForId(null);
       return;
+    }
+    const trackChanged = prevLyricsTrackIdRef.current !== activeTrackId;
+    if (trackChanged) {
+      prevLyricsTrackIdRef.current = activeTrackId;
+      setTrackLyrics(null);
+      setLyricsError(null);
+      setLyricsLoadedForId(null);
     }
     let cancelled = false;
     if (!waveformsRef.current[activeTrackId]) {
@@ -415,15 +446,89 @@ export function App() {
     }
     void getTrackLyrics(activeTrackId)
       .then((res) => {
-        if (!cancelled) setTrackLyrics(res);
+        if (!cancelled) {
+          setTrackLyrics(res);
+          setLyricsLoadedForId(activeTrackId);
+        }
       })
       .catch(() => {
-        if (!cancelled) setTrackLyrics(null);
+        if (!cancelled) {
+          setTrackLyrics(null);
+          setLyricsLoadedForId(activeTrackId);
+        }
       });
     return () => {
       cancelled = true;
     };
   }, [inTauri, activeTrackId, activeCoverHash]);
+
+  const handleFetchLyricsOnline = useCallback(
+    async (trackId: string) => {
+      if (!inTauri || trackId.startsWith('remote::')) return;
+      setFetchingLyrics(true);
+      setLyricsError(null);
+      try {
+        const fetched = await fetchTrackLyricsOnline(trackId);
+        if (prevLyricsTrackIdRef.current === trackId) {
+          setTrackLyrics(fetched);
+          setLyricsLoadedForId(trackId);
+        }
+      } catch (err) {
+        if (prevLyricsTrackIdRef.current === trackId) {
+          setLyricsError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        setFetchingLyrics(false);
+      }
+    },
+    [inTauri],
+  );
+
+  const handleImportTrackLyrics = useCallback(async () => {
+    if (!inTauri || !activeTrackId || activeTrackId.startsWith('remote::')) return;
+    const picked = await pickLyricsFile();
+    if (!picked) return;
+    setLyricsError(null);
+    try {
+      const updated = await importTrackLyrics(activeTrackId, picked);
+      setTrackLyrics(updated);
+      setLyricsLoadedForId(activeTrackId);
+    } catch (err) {
+      setLyricsError(err instanceof Error ? err.message : String(err));
+    }
+  }, [inTauri, activeTrackId]);
+
+  // Auto-fetch synced lyrics from LRCLIB once when opening Lyrics tab on a track without local lyrics.
+  useEffect(() => {
+    if (
+      !inTauri ||
+      !autoEnrich ||
+      railTab !== 'lyrics' ||
+      !activeTrackId ||
+      activeTrackId.startsWith('remote::') ||
+      lyricsLoadedForId !== activeTrackId ||
+      fetchingLyrics
+    ) {
+      return;
+    }
+    const hasLyrics = Boolean(
+      trackLyrics && (trackLyrics.synced.length > 0 || trackLyrics.unsynced),
+    );
+    if (hasLyrics || autoFetchedLyricsIdsRef.current.has(activeTrackId)) {
+      return;
+    }
+    autoFetchedLyricsIdsRef.current.add(activeTrackId);
+    void handleFetchLyricsOnline(activeTrackId);
+  }, [
+    inTauri,
+    autoEnrich,
+    railTab,
+    activeTrackId,
+    lyricsLoadedForId,
+    fetchingLyrics,
+    trackLyrics,
+    handleFetchLyricsOnline,
+  ]);
 
   // Load the edited track's own comment so editing a non-playing track never inherits the active track's comment.
   useEffect(() => {
@@ -643,8 +748,11 @@ export function App() {
       setImportNotice(null);
       setImportStatus({ phase: 'scanning', message: 'Preparing import...', done: 0, total: paths.length });
       try {
-        const res = await importLocalPaths(paths, autoEnrich);
+        const localActiveId =
+          activeTrackId && !activeTrackId.startsWith('remote::') ? activeTrackId : null;
+        const res = await importLocalPaths(paths, autoEnrich, localActiveId);
         await refreshLibrary();
+        await refreshActiveLyrics();
         if (res.importedTracks.length > 0) {
           setCurrentTrackId((prev) => {
             const cur = libraryTracks.find((t) => t.id === prev);
@@ -654,9 +762,17 @@ export function App() {
             return prev;
           });
         }
+        const lyricsCount = res.importedLyricsCount ?? 0;
         const enrichedText = res.enrichedCount > 0 ? ` · ${res.enrichedCount} tagged online` : '';
         const skippedText = res.skippedCount > 0 ? ` · ${res.skippedCount} skipped` : '';
-        setImportNotice(`Imported ${res.importedTracks.length} track(s)${enrichedText}${skippedText}`);
+        if (res.importedTracks.length === 0 && lyricsCount > 0) {
+          setImportNotice(`Imported ${lyricsCount} lyrics file(s)${skippedText}`);
+        } else {
+          const lyricsText = lyricsCount > 0 ? ` · ${lyricsCount} lyrics` : '';
+          setImportNotice(
+            `Imported ${res.importedTracks.length} track(s)${lyricsText}${enrichedText}${skippedText}`,
+          );
+        }
       } catch (err) {
         setImportNotice(err instanceof Error ? err.message : String(err));
       } finally {
@@ -665,7 +781,7 @@ export function App() {
         setScanProgress(null);
       }
     },
-    [inTauri, autoEnrich, refreshLibrary, libraryTracks],
+    [inTauri, autoEnrich, activeTrackId, refreshLibrary, refreshActiveLyrics, libraryTracks],
   );
 
   const handleImportPathsRef = useRef(handleImportPaths);
@@ -714,6 +830,9 @@ export function App() {
     try {
       const updated = await enrichTrackMetadata(trackId, candidate ?? null);
       await refreshLibrary();
+      if (trackId === activeTrackId) {
+        await refreshActiveLyrics();
+      }
       setImportNotice(`Updated "${updated.title}" — ${updated.artist} (${updated.album})`);
     } catch (err) {
       setImportNotice(err instanceof Error ? err.message : String(err));
@@ -734,6 +853,7 @@ export function App() {
     try {
       await scanLibrary();
       await refreshLibrary();
+      await refreshActiveLyrics();
     } finally {
       setScanning(false);
       setScanProgress(null);
@@ -1102,6 +1222,11 @@ export function App() {
                     currentTrack={currentTrack}
                     positionSec={positionSec}
                     lyrics={trackLyrics}
+                    canImportLyrics={inTauri && !currentTrack.id.startsWith('remote::')}
+                    fetchingLyrics={fetchingLyrics}
+                    lyricsError={lyricsError}
+                    onImportLyrics={() => void handleImportTrackLyrics()}
+                    onFetchLyricsOnline={() => void handleFetchLyricsOnline(currentTrack.id)}
                     onSelectTrack={(id) => selectTrack(id, false)}
                     onMoveQueueItem={handleMoveQueueItem}
                     onRemoveQueueItem={handleRemoveQueueItem}
@@ -1280,7 +1405,7 @@ export function App() {
               <span>PLINTH / LOCAL ARCHIVE INGEST</span>
             </div>
             <div className="font-editorial" style={{ fontSize: 28 }}>
-              Drop Audio Files or Folders to Import
+              Drop Audio Files, Folders, or .LRC Lyrics to Import
             </div>
             <div className="font-mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
               {autoEnrich

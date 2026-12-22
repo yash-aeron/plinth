@@ -352,6 +352,7 @@ export interface OnlineMetadataMatch {
 
 export interface ImportResult {
   importedTracks: TrackMeta[];
+  importedLyricsCount: number;
   enrichedCount: number;
   skippedCount: number;
 }
@@ -395,16 +396,32 @@ export async function pickAudioFiles(): Promise<string[]> {
   const selected = await open({
     directory: false,
     multiple: true,
-    title: 'Import Local Audio Files',
+    title: 'Import Local Audio or Lyrics Files',
     filters: [
       {
-        name: 'Audio Files',
-        extensions: ['flac', 'wav', 'alac', 'm4a', 'aac', 'mp3', 'ogg', 'oga', 'opus', 'aiff', 'aif'],
+        name: 'Audio & Lyrics',
+        extensions: ['flac', 'wav', 'alac', 'm4a', 'aac', 'mp3', 'ogg', 'oga', 'opus', 'aiff', 'aif', 'lrc'],
+      },
+      {
+        name: 'Lyrics (.lrc)',
+        extensions: ['lrc'],
       },
     ],
   });
   if (!selected) return [];
   return Array.isArray(selected) ? selected : [selected];
+}
+
+export async function pickLyricsFile(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await open({
+    directory: false,
+    multiple: false,
+    title: 'Import Lyrics File',
+    filters: [{ name: 'Lyrics Files', extensions: ['lrc', 'txt'] }],
+  });
+  if (!selected) return null;
+  return Array.isArray(selected) ? (selected[0] ?? null) : selected;
 }
 
 export async function pickCoverImage(): Promise<string | null> {
@@ -508,6 +525,12 @@ export const getSleepTimer = () =>
 export const getTrackLyrics = (trackId: string) =>
   invoke<TrackLyrics>('get_track_lyrics', { trackId });
 
+export const importTrackLyrics = (trackId: string, lyricsPath: string) =>
+  invoke<TrackLyrics>('import_track_lyrics', { trackId, lyricsPath });
+
+export const fetchTrackLyricsOnline = (trackId: string) =>
+  invoke<TrackLyrics>('fetch_track_lyrics_online', { trackId });
+
 export const updateTrackTags = (trackId: string, patch: TrackTagUpdate) =>
   invoke<TrackMeta>('update_track_tags', { trackId, patch });
 
@@ -584,8 +607,16 @@ export const seedDemoTrack = () => invoke<TrackMeta>('seed_demo_track');
 
 export const getSystemMusicDir = () => invoke<string | null>('get_system_music_dir');
 
-export const importLocalPaths = (paths: string[], autoEnrich: boolean) =>
-  invoke<ImportResult>('import_local_paths', { paths, autoEnrich });
+export const importLocalPaths = (
+  paths: string[],
+  autoEnrich: boolean,
+  activeTrackId?: string | null,
+) =>
+  invoke<ImportResult>('import_local_paths', {
+    paths,
+    autoEnrich,
+    activeTrackId: activeTrackId ?? null,
+  });
 
 export const searchOnlineMetadata = (query: string) =>
   invoke<OnlineMetadataMatch[]>('search_online_metadata', { query });
