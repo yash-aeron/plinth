@@ -151,6 +151,7 @@ pub fn run() {
             commands::set_sleep_timer,
             commands::get_sleep_timer,
             commands::get_track_lyrics,
+            commands::import_track_lyrics,
             commands::update_track_tags,
             commands::list_playlists,
             commands::get_playlist_tracks,

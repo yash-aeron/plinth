@@ -7,13 +7,15 @@ use audio_core::{
 };
 use lan_sync::{LanPeer, RemoteTrackInfo, SyncNodeInfo};
 use library_db::{
-    clean_query_from_track, enrich_scanned_track, is_supported_audio, load_track_lyrics,
-    needs_online_enrichment, parse_audio_file, search_online_metadata as lookup_online_metadata,
-    write_track_tags, AlbumSummary, ArtistSummary, FolderSummary, ListeningRange,
-    ListeningStatsReport, MergeSummary, OnlineMetadataMatch, PlaylistDetail, ScanResult,
-    ScannedTrack, SmartPlaylistSpec, TrackLyrics, TrackMeta, TrackTagUpdate,
+    clean_query_from_track, enrich_scanned_track, find_sidecar_lrc, import_sidecar_lyrics,
+    is_lyrics_file, is_supported_audio, load_track_lyrics, needs_online_enrichment,
+    parse_audio_file, search_online_metadata as lookup_online_metadata, write_track_tags,
+    AlbumSummary, ArtistSummary, FolderSummary, ListeningRange, ListeningStatsReport,
+    MergeSummary, OnlineMetadataMatch, PlaylistDetail, ScanResult, ScannedTrack,
+    SmartPlaylistSpec, TrackLyrics, TrackMeta, TrackTagUpdate,
 };
 use serde::Serialize;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -559,6 +561,22 @@ pub fn get_track_lyrics(state: State<'_, AppState>, track_id: String) -> Result<
 }
 
 #[tauri::command]
+pub fn import_track_lyrics(
+    state: State<'_, AppState>,
+    track_id: String,
+    lyrics_path: String,
+) -> Result<TrackLyrics, String> {
+    let path = {
+        let db = state.db.lock().map_err(|e| e.to_string())?;
+        db.get_track(&track_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("track not found: {track_id}"))?
+            .path
+    };
+    import_sidecar_lyrics(Path::new(&lyrics_path), Path::new(&path)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn update_track_tags(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -871,6 +889,7 @@ pub fn seed_demo_track(app: AppHandle, state: State<'_, AppState>) -> Result<Tra
 #[serde(rename_all = "camelCase")]
 pub struct ImportResult {
     pub imported_tracks: Vec<TrackMeta>,
+    pub imported_lyrics_count: usize,
     pub enriched_count: usize,
     pub skipped_count: usize,
 }
@@ -957,10 +976,14 @@ pub async fn import_local_paths(
     state: State<'_, AppState>,
     paths: Vec<String>,
     auto_enrich: bool,
+    active_track_id: Option<String>,
 ) -> Result<ImportResult, String> {
-    let active_folders = {
+    let (active_folders, existing_tracks) = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
-        db.list_folders().map_err(|e| e.to_string())?
+        (
+            db.list_folders().map_err(|e| e.to_string())?,
+            db.list_tracks().map_err(|e| e.to_string())?,
+        )
     };
     let import_dir = app
         .path()
@@ -970,19 +993,125 @@ pub async fn import_local_paths(
 
     let app_clone = app.clone();
     let import_dir_bg = import_dir.clone();
-    let (scanned_items, registered_dirs, used_import_dir, skipped_count, enriched_count) =
-        tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
-            let mut dirs_to_register: Vec<String> = Vec::new();
-            let mut file_paths: Vec<PathBuf> = Vec::new();
-            let mut skipped = 0usize;
+    let (
+        scanned_items,
+        registered_dirs,
+        used_import_dir,
+        imported_lyrics_count,
+        skipped_count,
+        enriched_count,
+    ) = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+        let mut dirs_to_register: Vec<String> = Vec::new();
+        let mut file_paths: Vec<PathBuf> = Vec::new();
+        let mut lrc_paths: Vec<PathBuf> = Vec::new();
+        let mut skipped = 0usize;
 
-            for raw in paths {
-                let p = PathBuf::from(&raw);
-                if p.is_dir() {
-                    dirs_to_register.push(p.to_string_lossy().to_string());
-                } else if p.is_file() {
-                    if is_supported_audio(&p) {
-                        file_paths.push(p);
+        for raw in paths {
+            let p = PathBuf::from(&raw);
+            if p.is_dir() {
+                dirs_to_register.push(p.to_string_lossy().to_string());
+            } else if p.is_file() {
+                if is_supported_audio(&p) {
+                    file_paths.push(p);
+                } else if is_lyrics_file(&p) {
+                    lrc_paths.push(p);
+                } else {
+                    skipped += 1;
+                }
+            } else {
+                skipped += 1;
+            }
+        }
+
+        let mut items: Vec<ScannedTrack> = Vec::new();
+        let mut imported_lrc_targets: HashSet<PathBuf> = HashSet::new();
+        if !dirs_to_register.is_empty() {
+            let _ = app_clone.emit(
+                "plinth://import-status",
+                ImportStatusPayload {
+                    phase: "scanning".into(),
+                    message: "Scanning selected folders...".into(),
+                    done: 0,
+                    total: dirs_to_register.len(),
+                },
+            );
+            items.extend(library_db::scan_folders(&dirs_to_register, |done, total| {
+                let _ = app_clone.emit("plinth://scan-progress", ScanProgressPayload { done, total });
+            }));
+        }
+
+        let mut copied_to_import_dir = false;
+        let has_audio_or_dirs = !file_paths.is_empty() || !dirs_to_register.is_empty();
+        if !file_paths.is_empty() {
+            let total_files = file_paths.len();
+            for (idx, src) in file_paths.iter().enumerate() {
+                let _ = app_clone.emit(
+                    "plinth://import-status",
+                    ImportStatusPayload {
+                        phase: "copying".into(),
+                        message: format!(
+                            "Importing {}",
+                            src.file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("audio file")
+                        ),
+                        done: idx + 1,
+                        total: total_files,
+                    },
+                );
+                let already_watched = active_folders
+                    .iter()
+                    .chain(dirs_to_register.iter())
+                    .any(|f| src.starts_with(Path::new(f)));
+                let target = if already_watched {
+                    src.clone()
+                } else {
+                    fs::create_dir_all(&import_dir_bg).map_err(|e| e.to_string())?;
+                    copied_to_import_dir = true;
+                    let copied =
+                        copy_unique_audio_file(src, &import_dir_bg).map_err(|e| e.to_string())?;
+                    if copy_adjacent_sidecar_lrc(src, &copied) {
+                        imported_lrc_targets.insert(copied.with_extension("lrc"));
+                    }
+                    copied
+                };
+                if let Some(parsed) = parse_audio_file(&target) {
+                    items.push(parsed);
+                } else {
+                    skipped += 1;
+                }
+            }
+        }
+
+        if !lrc_paths.is_empty() {
+            let total_lrc = lrc_paths.len();
+            let allow_active_fallback = !has_audio_or_dirs && total_lrc == 1;
+            for (idx, lrc_src) in lrc_paths.iter().enumerate() {
+                let _ = app_clone.emit(
+                    "plinth://import-status",
+                    ImportStatusPayload {
+                        phase: "lyrics".into(),
+                        message: format!(
+                            "Importing lyrics {}",
+                            lrc_src
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("lyrics.lrc")
+                        ),
+                        done: idx + 1,
+                        total: total_lrc,
+                    },
+                );
+                let fallback_id = if allow_active_fallback {
+                    active_track_id.as_deref()
+                } else {
+                    None
+                };
+                if let Some(audio_path) =
+                    match_lyrics_target_audio(lrc_src, &items, &existing_tracks, fallback_id)
+                {
+                    if import_sidecar_lyrics(lrc_src, &audio_path).is_ok() {
+                        imported_lrc_targets.insert(audio_path.with_extension("lrc"));
                     } else {
                         skipped += 1;
                     }
@@ -990,98 +1119,55 @@ pub async fn import_local_paths(
                     skipped += 1;
                 }
             }
+        }
 
-            let mut items: Vec<ScannedTrack> = Vec::new();
-            if !dirs_to_register.is_empty() {
+        let imported_lyrics = imported_lrc_targets.len();
+
+        let mut enriched = 0usize;
+        if auto_enrich && !items.is_empty() {
+            // ponytail: cap 25 per batch to avoid public API rate limits; move to background queue for bulk multi-album tagging
+            let enrich_targets: Vec<usize> = items
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| needs_online_enrichment(&s.meta))
+                .map(|(idx, _)| idx)
+                .take(25)
+                .collect();
+            let enrich_total = enrich_targets.len();
+            for (step, item_idx) in enrich_targets.into_iter().enumerate() {
+                let query = clean_query_from_track(
+                    &items[item_idx].meta.title,
+                    &items[item_idx].meta.artist,
+                );
                 let _ = app_clone.emit(
                     "plinth://import-status",
                     ImportStatusPayload {
-                        phase: "scanning".into(),
-                        message: "Scanning selected folders...".into(),
-                        done: 0,
-                        total: dirs_to_register.len(),
+                        phase: "enriching".into(),
+                        message: format!("Fetching metadata online: {}", items[item_idx].meta.title),
+                        done: step + 1,
+                        total: enrich_total,
                     },
                 );
-                items.extend(library_db::scan_folders(&dirs_to_register, |done, total| {
-                    let _ = app_clone.emit("plinth://scan-progress", ScanProgressPayload { done, total });
-                }));
-            }
-
-            let mut copied_to_import_dir = false;
-            if !file_paths.is_empty() {
-                let total_files = file_paths.len();
-                for (idx, src) in file_paths.iter().enumerate() {
-                    let _ = app_clone.emit(
-                        "plinth://import-status",
-                        ImportStatusPayload {
-                            phase: "copying".into(),
-                            message: format!(
-                                "Importing {}",
-                                src.file_name()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or("audio file")
-                            ),
-                            done: idx + 1,
-                            total: total_files,
-                        },
-                    );
-                    let already_watched = active_folders
-                        .iter()
-                        .chain(dirs_to_register.iter())
-                        .any(|f| src.starts_with(Path::new(f)));
-                    let target = if already_watched {
-                        src.clone()
-                    } else {
-                        fs::create_dir_all(&import_dir_bg).map_err(|e| e.to_string())?;
-                        copied_to_import_dir = true;
-                        copy_unique_audio_file(src, &import_dir_bg).map_err(|e| e.to_string())?
-                    };
-                    if let Some(parsed) = parse_audio_file(&target) {
-                        items.push(parsed);
-                    } else {
-                        skipped += 1;
+                if let Ok(matches) = lookup_online_metadata(&query) {
+                    if let Some(first) = matches.first() {
+                        items[item_idx] = enrich_scanned_track(&items[item_idx], first);
+                        enriched += 1;
                     }
                 }
             }
+        }
 
-            let mut enriched = 0usize;
-            if auto_enrich && !items.is_empty() {
-                // ponytail: cap 25 per batch to avoid public API rate limits; move to background queue for bulk multi-album tagging
-                let enrich_targets: Vec<usize> = items
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| needs_online_enrichment(&s.meta))
-                    .map(|(idx, _)| idx)
-                    .take(25)
-                    .collect();
-                let enrich_total = enrich_targets.len();
-                for (step, item_idx) in enrich_targets.into_iter().enumerate() {
-                    let query = clean_query_from_track(
-                        &items[item_idx].meta.title,
-                        &items[item_idx].meta.artist,
-                    );
-                    let _ = app_clone.emit(
-                        "plinth://import-status",
-                        ImportStatusPayload {
-                            phase: "enriching".into(),
-                            message: format!("Fetching metadata online: {}", items[item_idx].meta.title),
-                            done: step + 1,
-                            total: enrich_total,
-                        },
-                    );
-                    if let Ok(matches) = lookup_online_metadata(&query) {
-                        if let Some(first) = matches.first() {
-                            items[item_idx] = enrich_scanned_track(&items[item_idx], first);
-                            enriched += 1;
-                        }
-                    }
-                }
-            }
-
-            Ok((items, dirs_to_register, copied_to_import_dir, skipped, enriched))
-        })
-        .await
-        .map_err(|e| e.to_string())??;
+        Ok((
+            items,
+            dirs_to_register,
+            copied_to_import_dir,
+            imported_lyrics,
+            skipped,
+            enriched,
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
     let imported_tracks = {
         let mut db = state.db.lock().map_err(|e| e.to_string())?;
@@ -1111,9 +1197,62 @@ pub async fn import_local_paths(
 
     Ok(ImportResult {
         imported_tracks,
+        imported_lyrics_count,
         enriched_count,
         skipped_count,
     })
+}
+
+fn copy_adjacent_sidecar_lrc(src_audio: &Path, target_audio: &Path) -> bool {
+    let Some(sidecar) = find_sidecar_lrc(src_audio) else {
+        return false;
+    };
+    import_sidecar_lyrics(&sidecar, target_audio).is_ok()
+}
+
+fn normalized_stem(path: &Path) -> Option<String> {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+}
+
+fn match_lyrics_target_audio(
+    lrc_path: &Path,
+    imported_items: &[ScannedTrack],
+    existing_tracks: &[TrackMeta],
+    fallback_active_track_id: Option<&str>,
+) -> Option<PathBuf> {
+    let lrc_stem = normalized_stem(lrc_path)?;
+
+    if let Some(item) = imported_items
+        .iter()
+        .find(|s| normalized_stem(Path::new(&s.meta.path)).as_deref() == Some(lrc_stem.as_str()))
+    {
+        return Some(PathBuf::from(&item.meta.path));
+    }
+
+    if let Some(track) = existing_tracks
+        .iter()
+        .find(|t| normalized_stem(Path::new(&t.path)).as_deref() == Some(lrc_stem.as_str()))
+    {
+        return Some(PathBuf::from(&track.path));
+    }
+
+    if let Some(track) = existing_tracks
+        .iter()
+        .find(|t| t.title.trim().eq_ignore_ascii_case(&lrc_stem))
+    {
+        return Some(PathBuf::from(&track.path));
+    }
+
+    if let Some(active_id) = fallback_active_track_id {
+        if let Some(track) = existing_tracks.iter().find(|t| t.id == active_id) {
+            return Some(PathBuf::from(&track.path));
+        }
+    }
+
+    None
 }
 
 fn copy_unique_audio_file(src: &Path, dest_dir: &Path) -> std::io::Result<PathBuf> {
@@ -1148,4 +1287,107 @@ fn copy_unique_audio_file(src: &Path, dest_dir: &Path) -> std::io::Result<PathBu
 
     fs::copy(src, &direct)?;
     Ok(direct)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_meta(id: &str, path: &str, title: &str) -> TrackMeta {
+        TrackMeta {
+            id: id.into(),
+            path: path.into(),
+            folder: ".".into(),
+            title: title.into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            album_artist: None,
+            track_number: None,
+            disc_number: None,
+            year: None,
+            genre: None,
+            composer: None,
+            duration_ms: 10_000,
+            codec: "WAV".into(),
+            sample_rate_hz: 44_100,
+            bit_depth: Some(16),
+            bitrate_kbps: 1411,
+            lossless: true,
+            bpm: None,
+            replay_gain_track_db: None,
+            replay_gain_album_db: None,
+            cover_hash: None,
+            sleeve_tint: None,
+            added_at_unix: 0,
+        }
+    }
+
+    #[test]
+    fn copies_sidecar_lrc_including_collision_rename() {
+        let base = std::env::temp_dir().join("plinth_cmd_sidecar_test");
+        let _ = fs::remove_dir_all(&base);
+        let src_dir = base.join("src");
+        let dest_dir = base.join("dest");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dest_dir).unwrap();
+
+        let src_audio = src_dir.join("song.wav");
+        let src_lrc = src_dir.join("song.lrc");
+        fs::write(&src_audio, b"different-length-audio").unwrap();
+        fs::write(&src_lrc, "[00:01.00]Hello from sidecar\n").unwrap();
+
+        // Pre-populate dest with a same-named file of different length to force -2 rename.
+        fs::write(dest_dir.join("song.wav"), b"old").unwrap();
+
+        let copied = copy_unique_audio_file(&src_audio, &dest_dir).expect("copy unique");
+        assert_eq!(copied.file_name().unwrap().to_string_lossy(), "song-2.wav");
+        assert!(copy_adjacent_sidecar_lrc(&src_audio, &copied));
+
+        let loaded = load_track_lyrics(&copied);
+        assert_eq!(loaded.source, "sidecar.lrc");
+        assert_eq!(loaded.synced.len(), 1);
+        assert_eq!(loaded.synced[0].text, "Hello from sidecar");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn matches_standalone_lrc_by_stem_then_title_then_active_fallback() {
+        let existing = vec![
+            sample_meta("t1", "/music/01 - Alpha.flac", "Alpha Song"),
+            sample_meta("t2", "/music/02 - Beta.flac", "Beta Song"),
+        ];
+
+        let by_stem = match_lyrics_target_audio(
+            Path::new("/downloads/01 - alpha.lrc"),
+            &[],
+            &existing,
+            Some("t2"),
+        );
+        assert_eq!(by_stem, Some(PathBuf::from("/music/01 - Alpha.flac")));
+
+        let by_title = match_lyrics_target_audio(
+            Path::new("/downloads/beta song.lrc"),
+            &[],
+            &existing,
+            Some("t1"),
+        );
+        assert_eq!(by_title, Some(PathBuf::from("/music/02 - Beta.flac")));
+
+        let by_fallback = match_lyrics_target_audio(
+            Path::new("/downloads/random.lrc"),
+            &[],
+            &existing,
+            Some("t2"),
+        );
+        assert_eq!(by_fallback, Some(PathBuf::from("/music/02 - Beta.flac")));
+
+        let unmatched = match_lyrics_target_audio(
+            Path::new("/downloads/random.lrc"),
+            &[],
+            &existing,
+            None,
+        );
+        assert_eq!(unmatched, None);
+    }
 }
