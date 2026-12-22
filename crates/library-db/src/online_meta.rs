@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Duration;
 
-const USER_AGENT: &str = "Plinth/0.1.0 (local-hifi-player)";
+const USER_AGENT: &str = "Plinth/0.2.0 (local-hifi-player)";
 const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
 const MAX_API_JSON_BYTES: usize = 2 * 1024 * 1024;
 

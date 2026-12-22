@@ -372,7 +372,7 @@ export async function fetchAppStatus(): Promise<AppStatus> {
   if (!isTauriRuntime()) {
     return {
       appName: 'Plinth',
-      version: '0.1.0',
+      version: '0.2.0',
       targetOs: 'browser-preview',
       defaultSpeedPitchMode: 'varispeed',
     };
