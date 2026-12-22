@@ -8,8 +8,8 @@ use audio_core::{
 use lan_sync::{LanPeer, RemoteTrackInfo, SyncNodeInfo};
 use library_db::{
     clean_query_from_track, enrich_scanned_track, fetch_online_lyrics, find_sidecar_lrc,
-    import_sidecar_lyrics, is_lyrics_file, is_supported_audio, load_track_lyrics,
-    needs_online_enrichment, parse_audio_file, save_sidecar_lyrics_text,
+    import_sidecar_lyrics, is_importable_lyrics_file, is_lyrics_file, is_supported_audio,
+    load_track_lyrics, needs_online_enrichment, parse_audio_file, save_sidecar_lyrics_text,
     search_online_metadata as lookup_online_metadata, write_track_tags, AlbumSummary,
     ArtistSummary, FolderSummary, ListeningRange, ListeningStatsReport, MergeSummary,
     OnlineMetadataMatch, PlaylistDetail, ScanResult, ScannedTrack, SmartPlaylistSpec,
@@ -567,6 +567,10 @@ pub fn import_track_lyrics(
     track_id: String,
     lyrics_path: String,
 ) -> Result<TrackLyrics, String> {
+    let src = Path::new(&lyrics_path);
+    if !is_importable_lyrics_file(src) {
+        return Err("lyrics file must have a .lrc or .txt extension".into());
+    }
     let path = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         db.get_track(&track_id)
@@ -574,7 +578,7 @@ pub fn import_track_lyrics(
             .ok_or_else(|| format!("track not found: {track_id}"))?
             .path
     };
-    import_sidecar_lyrics(Path::new(&lyrics_path), Path::new(&path)).map_err(|e| e.to_string())
+    import_sidecar_lyrics(src, Path::new(&path)).map_err(|e| e.to_string())
 }
 
 fn fetch_and_save_lyrics_for_meta(meta: &TrackMeta) -> Result<Option<TrackLyrics>, String> {
@@ -1204,6 +1208,10 @@ pub async fn import_local_paths(
                 .iter()
                 .enumerate()
                 .filter(|(_, s)| {
+                    let artist = s.meta.artist.trim();
+                    if artist.is_empty() || artist.eq_ignore_ascii_case("Unknown Artist") {
+                        return false;
+                    }
                     let existing = load_track_lyrics(Path::new(&s.meta.path));
                     existing.synced.is_empty() && existing.unsynced.is_none()
                 })

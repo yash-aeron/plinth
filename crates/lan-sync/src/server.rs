@@ -93,6 +93,7 @@ async fn post_pair(
         && req.platform.len() <= 64
         && !req.address.trim().is_empty()
         && req.address.len() <= 256
+        && crate::client::format_peer_base_url(&req.address, req.port).is_ok()
         && req.pin.trim().len() <= 16;
     if !valid_fields {
         return Err((StatusCode::BAD_REQUEST, "invalid pairing payload".into()));

@@ -140,7 +140,7 @@ pub fn compile_smart_where(spec: &SmartPlaylistSpec, now_unix: i64) -> (String, 
             }
             SmartField::AddedWithinDays => {
                 let days = val.parse::<i64>().unwrap_or(30).max(0);
-                let cutoff = now_unix.saturating_sub(days * 86_400);
+                let cutoff = now_unix.saturating_sub(days.saturating_mul(86_400));
                 clauses.push("t.added_at >= ?".to_string());
                 params.push(rusqlite::types::Value::Integer(cutoff));
             }

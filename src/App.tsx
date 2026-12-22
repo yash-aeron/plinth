@@ -183,7 +183,22 @@ export function App() {
 
   const [scanning, setScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState<ScanProgressPayload | null>(null);
-  const [autoEnrich, setAutoEnrich] = useState(true);
+  const [autoEnrich, setAutoEnrich] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('plinth.autoEnrich');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('plinth.autoEnrich', String(autoEnrich));
+    } catch {
+      // Ignore storage errors in restricted webviews.
+    }
+  }, [autoEnrich]);
   const [importing, setImporting] = useState(false);
   const [importStatus, setImportStatus] = useState<ImportStatusPayload | null>(null);
   const [importNotice, setImportNotice] = useState<string | null>(null);
@@ -511,6 +526,10 @@ export function App() {
     ) {
       return;
     }
+    const artist = currentTrack?.artist.trim() ?? '';
+    if (!artist || /^unknown artist$/i.test(artist)) {
+      return;
+    }
     const hasLyrics = Boolean(
       trackLyrics && (trackLyrics.synced.length > 0 || trackLyrics.unsynced),
     );
@@ -524,6 +543,7 @@ export function App() {
     autoEnrich,
     railTab,
     activeTrackId,
+    currentTrack?.artist,
     lyricsLoadedForId,
     fetchingLyrics,
     trackLyrics,

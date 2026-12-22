@@ -5,10 +5,34 @@ use qrcode::render::svg;
 use qrcode::QrCode;
 use reqwest::blocking::Client;
 use reqwest::header::{AUTHORIZATION, CONTENT_RANGE, RANGE};
+use serde::de::DeserializeOwned;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const MAX_SYNC_JSON_BYTES: usize = 16 * 1024 * 1024;
+const MAX_ERROR_TEXT_BYTES: usize = 8 * 1024;
+
+fn read_bounded_bytes(
+    resp: reqwest::blocking::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, SyncError> {
+    let mut bytes = Vec::new();
+    resp.take(max_bytes as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Err(SyncError::Network("peer response exceeded size limit".into()));
+    }
+    Ok(bytes)
+}
+
+fn read_bounded_json<T: DeserializeOwned>(
+    resp: reqwest::blocking::Response,
+    max_bytes: usize,
+) -> Result<T, SyncError> {
+    let bytes = read_bounded_bytes(resp, max_bytes)?;
+    serde_json::from_slice(&bytes).map_err(|e| SyncError::Network(e.to_string()))
+}
 
 pub fn generate_qr_svg(payload: &str) -> String {
     match QrCode::new(payload.as_bytes()) {
@@ -95,7 +119,10 @@ pub fn pair_with_peer(
         .map_err(|e| SyncError::Pairing(e.to_string()))?;
 
     if !resp.status().is_success() {
-        let txt = resp.text().unwrap_or_default();
+        let txt = read_bounded_bytes(resp, MAX_ERROR_TEXT_BYTES)
+            .ok()
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
         return Err(SyncError::Pairing(if txt.is_empty() {
             "peer rejected pairing request".into()
         } else {
@@ -103,9 +130,8 @@ pub fn pair_with_peer(
         }));
     }
 
-    let body: PairResponse = resp
-        .json()
-        .map_err(|e| SyncError::Pairing(e.to_string()))?;
+    let body: PairResponse =
+        read_bounded_json(resp, MAX_SYNC_JSON_BYTES).map_err(|e| SyncError::Pairing(e.to_string()))?;
 
     Ok(PairedPeerRecord {
         device_id: body.device_id,
@@ -139,9 +165,7 @@ pub fn exchange_sync(
         )));
     }
 
-    let body: ExchangeResponse = resp
-        .json()
-        .map_err(|e| SyncError::Network(e.to_string()))?;
+    let body: ExchangeResponse = read_bounded_json(resp, MAX_SYNC_JSON_BYTES)?;
     Ok((body.bundle, body.merge_summary))
 }
 
@@ -162,8 +186,7 @@ pub fn fetch_remote_catalog(peer: &PairedPeerRecord) -> Result<Vec<RemoteTrackIn
         )));
     }
 
-    resp.json::<Vec<RemoteTrackInfo>>()
-        .map_err(|e| SyncError::Network(e.to_string()))
+    read_bounded_json::<Vec<RemoteTrackInfo>>(resp, MAX_SYNC_JSON_BYTES)
 }
 
 pub fn download_track_resumable<F>(

@@ -10,8 +10,8 @@ mod tagger;
 pub use db::LibraryDb;
 pub use demo::ensure_demo_track;
 pub use lyrics::{
-    find_sidecar_lrc, import_sidecar_lyrics, is_lyrics_file, load_track_lyrics, parse_lrc,
-    save_sidecar_lyrics_text, LyricLine, TrackLyrics,
+    find_sidecar_lrc, import_sidecar_lyrics, is_importable_lyrics_file, is_lyrics_file,
+    load_track_lyrics, parse_lrc, save_sidecar_lyrics_text, LyricLine, TrackLyrics,
 };
 pub use online_meta::{
     clean_query_from_track, enrich_scanned_track, fetch_online_lyrics, needs_online_enrichment,

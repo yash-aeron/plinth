@@ -7,6 +7,7 @@ use std::time::Duration;
 
 const USER_AGENT: &str = "Plinth/0.1.0 (local-hifi-player)";
 const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
+const MAX_API_JSON_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -127,7 +128,7 @@ pub fn search_online_metadata(query: &str) -> Result<Vec<OnlineMetadataMatch>, L
     let itunes_url = format!("https://itunes.apple.com/search?term={encoded}&entity=song&limit=6");
     if let Ok(resp) = client.get(&itunes_url).send() {
         if resp.status().is_success() {
-            if let Ok(text) = resp.text() {
+            if let Ok(text) = read_bounded_text(resp, MAX_API_JSON_BYTES) {
                 if let Ok(matches) = parse_itunes_search_json(&text) {
                     if !matches.is_empty() {
                         return Ok(matches);
@@ -142,9 +143,7 @@ pub fn search_online_metadata(query: &str) -> Result<Vec<OnlineMetadataMatch>, L
     );
     match client.get(&mb_url).send() {
         Ok(resp) if resp.status().is_success() => {
-            let text = resp
-                .text()
-                .map_err(|e| LibraryError::Io(std::io::Error::other(e.to_string())))?;
+            let text = read_bounded_text(resp, MAX_API_JSON_BYTES)?;
             parse_musicbrainz_json(&text)
         }
         Ok(resp) => Err(LibraryError::Io(std::io::Error::other(format!(
@@ -153,6 +152,25 @@ pub fn search_online_metadata(query: &str) -> Result<Vec<OnlineMetadataMatch>, L
         )))),
         Err(e) => Err(LibraryError::Io(std::io::Error::other(e.to_string()))),
     }
+}
+
+/// Ensures metadata/lyrics API requests and redirects only target trusted HTTPS endpoints.
+pub fn is_trusted_api_url(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host() else {
+        return false;
+    };
+    let domain = host.to_string().to_ascii_lowercase();
+    let clean = domain.trim_end_matches('.');
+    if clean.parse::<std::net::IpAddr>().is_ok() || clean == "localhost" {
+        return false;
+    }
+    matches!(clean, "lrclib.net" | "itunes.apple.com" | "musicbrainz.org")
 }
 
 /// Ensures cover artwork fetches only target known trusted HTTPS artwork CDNs.
@@ -449,7 +467,7 @@ pub fn fetch_online_lyrics(
 
         if let Ok(resp) = client.get(&url).send() {
             if resp.status().is_success() {
-                if let Ok(text) = resp.text() {
+                if let Ok(text) = read_bounded_text(resp, MAX_API_JSON_BYTES) {
                     if let Ok(record) = serde_json::from_str::<LrclibRecord>(&text) {
                         if let Some(matched) = record.into_match() {
                             return Ok(Some(matched));
@@ -478,9 +496,7 @@ pub fn fetch_online_lyrics(
             resp.status()
         ))));
     }
-    let text = resp
-        .text()
-        .map_err(|e| LibraryError::Io(std::io::Error::other(e.to_string())))?;
+    let text = read_bounded_text(resp, MAX_API_JSON_BYTES)?;
     let candidates = parse_lrclib_search_json(&text)?;
     Ok(pick_best_lyrics_match(
         &candidates,
@@ -490,10 +506,39 @@ pub fn fetch_online_lyrics(
     ))
 }
 
+fn read_bounded_text(
+    resp: reqwest::blocking::Response,
+    max_bytes: usize,
+) -> Result<String, LibraryError> {
+    if !is_trusted_api_url(resp.url().as_str()) {
+        return Err(LibraryError::Io(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "redirected to untrusted API host",
+        )));
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(resp, max_bytes as u64 + 1), &mut bytes)?;
+    if bytes.len() > max_bytes {
+        return Err(LibraryError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "online API response exceeded size limit",
+        )));
+    }
+    String::from_utf8(bytes)
+        .map_err(|e| LibraryError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))
+}
+
 fn http_client() -> Result<reqwest::blocking::Client, LibraryError> {
     reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(8))
         .user_agent(USER_AGENT)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 3 || !is_trusted_api_url(attempt.url().as_str()) {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()
         .map_err(|e| LibraryError::Io(std::io::Error::other(e.to_string())))
 }
@@ -763,6 +808,19 @@ mod tests {
         assert!(!is_trusted_artwork_url("https://localhost/secret"));
         assert!(!is_trusted_artwork_url("https://evil.example/cover.jpg"));
         assert!(!is_trusted_artwork_url("https://user:pass@is1-ssl.mzstatic.com/a.jpg"));
+    }
+
+    #[test]
+    fn trusted_api_url_blocks_ssrf_and_non_https() {
+        assert!(is_trusted_api_url("https://lrclib.net/api/get?track_name=a"));
+        assert!(is_trusted_api_url("https://itunes.apple.com/search?term=a"));
+        assert!(is_trusted_api_url("https://musicbrainz.org/ws/2/recording/?query=a"));
+        assert!(!is_trusted_api_url("http://lrclib.net/api/get"));
+        assert!(!is_trusted_api_url("https://evil.lrclib.net/api/get"));
+        assert!(!is_trusted_api_url("https://127.0.0.1/admin"));
+        assert!(!is_trusted_api_url("https://169.254.169.254/latest/meta-data/"));
+        assert!(!is_trusted_api_url("https://localhost/secret"));
+        assert!(!is_trusted_api_url("https://user:pass@lrclib.net/api/get"));
     }
 
     #[test]

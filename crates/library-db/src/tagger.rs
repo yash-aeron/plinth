@@ -5,8 +5,11 @@ use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::prelude::{Accessor, AudioFile, TaggedFileExt};
 use lofty::tag::{ItemKey, Tag};
 use serde::Deserialize;
-use std::fs;
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
+
+const MAX_LOCAL_COVER_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,17 +101,31 @@ pub fn write_track_tags_with_cover(
         ));
     } else if let Some(ref img_path_str) = patch.cover_image_path {
         let img_path = Path::new(img_path_str);
-        let bytes = fs::read(img_path)?;
-        let mime = match img_path
+        let ext = img_path
             .extension()
             .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
+            .map(str::to_ascii_lowercase);
+        let mime = match ext.as_deref() {
             Some("png") => MimeType::Png,
             Some("webp") => MimeType::Unknown("image/webp".to_string()),
-            _ => MimeType::Jpeg,
+            Some("jpg") | Some("jpeg") => MimeType::Jpeg,
+            _ => {
+                return Err(LibraryError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "cover image must be a .jpg, .jpeg, .png, or .webp file",
+                )));
+            }
         };
+        let mut bytes = Vec::new();
+        File::open(img_path)?
+            .take(MAX_LOCAL_COVER_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.is_empty() || bytes.len() as u64 > MAX_LOCAL_COVER_BYTES {
+            return Err(LibraryError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "cover image must be non-empty and at most 8 MiB",
+            )));
+        }
         tag.remove_picture_type(PictureType::CoverFront);
         tag.push_picture(Picture::new_unchecked(
             PictureType::CoverFront,
@@ -140,7 +157,7 @@ fn set_or_remove_text(tag: &mut Tag, key: ItemKey, val: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs::File;
+    use std::fs::{self, File};
     use std::io::Write;
 
     fn write_minimal_wav(path: &Path) {

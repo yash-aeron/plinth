@@ -11,6 +11,7 @@ use lofty::prelude::Accessor;
 use lofty::tag::{ItemKey, Tag};
 use serde::Serialize;
 use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const MAX_LYRICS_BYTES: u64 = 2 * 1024 * 1024;
@@ -36,6 +37,45 @@ pub fn is_lyrics_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("lrc"))
+}
+
+/// Returns true when the path is an importable lyrics file (`.lrc` or `.txt`, case-insensitive).
+pub fn is_importable_lyrics_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("lrc") || ext.eq_ignore_ascii_case("txt"))
+}
+
+fn read_bounded_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, LibraryError> {
+    let file = File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(LibraryError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "lyrics file exceeds 2 MiB limit",
+        )));
+    }
+    Ok(bytes)
+}
+
+fn ensure_not_symlink(path: &Path) -> Result<(), LibraryError> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(LibraryError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "refusing to write lyrics through a symlink",
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn looks_like_binary(raw: &[u8]) -> bool {
+    if raw.starts_with(&[0xFF, 0xFE]) || raw.starts_with(&[0xFE, 0xFF]) {
+        return false;
+    }
+    raw.contains(&0)
 }
 
 /// Finds a sidecar lyrics file adjacent to `audio_path`, preferring `.lrc` (any case)
@@ -155,21 +195,26 @@ pub fn import_sidecar_lyrics(
     lyrics_src: &Path,
     audio_path: &Path,
 ) -> Result<TrackLyrics, LibraryError> {
+    if !is_importable_lyrics_file(lyrics_src) {
+        return Err(LibraryError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "lyrics file must have a .lrc or .txt extension",
+        )));
+    }
     if !lyrics_src.is_file() {
         return Err(LibraryError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             format!("lyrics file not found: {}", lyrics_src.display()),
         )));
     }
-    let meta = fs::metadata(lyrics_src)?;
-    if meta.len() > MAX_LYRICS_BYTES {
+
+    let raw = read_bounded_file(lyrics_src, MAX_LYRICS_BYTES)?;
+    if looks_like_binary(&raw) {
         return Err(LibraryError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "lyrics file exceeds 2 MiB limit",
+            "lyrics file appears to be binary",
         )));
     }
-
-    let raw = fs::read(lyrics_src)?;
     let decoded = decode_lyrics_bytes(&raw);
     if decoded.trim().is_empty() {
         return Err(LibraryError::Io(std::io::Error::new(
@@ -179,6 +224,7 @@ pub fn import_sidecar_lyrics(
     }
 
     let dest = audio_path.with_extension("lrc");
+    ensure_not_symlink(&dest)?;
     let same_file = matches!(
         (fs::canonicalize(lyrics_src), fs::canonicalize(&dest)),
         (Ok(a), Ok(b)) if a == b
@@ -207,7 +253,14 @@ pub fn save_sidecar_lyrics_text(
             "lyrics content is empty",
         )));
     }
+    if content.len() as u64 > MAX_LYRICS_BYTES {
+        return Err(LibraryError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "lyrics content exceeds 2 MiB limit",
+        )));
+    }
     let dest = audio_path.with_extension("lrc");
+    ensure_not_symlink(&dest)?;
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -500,7 +553,7 @@ pub fn load_track_lyrics(audio_path: &Path) -> TrackLyrics {
     let mut result = TrackLyrics::default();
 
     if let Some(lrc_path) = find_sidecar_lrc(audio_path) {
-        if let Ok(raw_bytes) = fs::read(&lrc_path) {
+        if let Ok(raw_bytes) = read_bounded_file(&lrc_path, MAX_LYRICS_BYTES) {
             let lrc_raw = decode_lyrics_bytes(&raw_bytes);
             let parsed = parse_lrc(&lrc_raw);
             if !parsed.is_empty() {
@@ -723,6 +776,35 @@ mod tests {
         assert!(!extract_from_generic_tag(&custom, &mut res));
         assert_eq!(res.source, "embedded.unsynced");
         assert_eq!(res.unsynced.as_deref(), Some("Plain verse"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_invalid_extension_binary_and_oversized_lyrics() {
+        let dir = std::env::temp_dir().join("plinth_lyrics_security_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("song.wav");
+        write_minimal_wav(&wav);
+
+        let wrong_ext = dir.join("secret.env");
+        fs::write(&wrong_ext, "KEY=VALUE").unwrap();
+        assert!(import_sidecar_lyrics(&wrong_ext, &wav).is_err());
+
+        let binary_lrc = dir.join("bin.lrc");
+        fs::write(&binary_lrc, b"[00:01.00]abc\0def").unwrap();
+        assert!(import_sidecar_lyrics(&binary_lrc, &wav).is_err());
+
+        let big_lrc = dir.join("big.lrc");
+        fs::write(&big_lrc, vec![b'a'; MAX_LYRICS_BYTES as usize + 16]).unwrap();
+        assert!(import_sidecar_lyrics(&big_lrc, &wav).is_err());
+
+        // Oversized sidecar beside the audio file is safely ignored by load_track_lyrics.
+        fs::write(wav.with_extension("lrc"), vec![b'a'; MAX_LYRICS_BYTES as usize + 16]).unwrap();
+        let loaded = load_track_lyrics(&wav);
+        assert!(loaded.synced.is_empty());
+        assert!(loaded.unsynced.is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }
