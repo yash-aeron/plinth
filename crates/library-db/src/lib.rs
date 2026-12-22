@@ -11,11 +11,11 @@ pub use db::LibraryDb;
 pub use demo::ensure_demo_track;
 pub use lyrics::{
     find_sidecar_lrc, import_sidecar_lyrics, is_lyrics_file, load_track_lyrics, parse_lrc,
-    LyricLine, TrackLyrics,
+    save_sidecar_lyrics_text, LyricLine, TrackLyrics,
 };
 pub use online_meta::{
-    clean_query_from_track, enrich_scanned_track, needs_online_enrichment, search_online_metadata,
-    OnlineMetadataMatch,
+    clean_query_from_track, enrich_scanned_track, fetch_online_lyrics, needs_online_enrichment,
+    search_online_metadata, OnlineLyricsMatch, OnlineMetadataMatch,
 };
 pub use playlists::{
     PlaylistDetail, SavedEqPreset, SmartField, SmartOp, SmartPlaylistSpec, SmartRule,

@@ -196,6 +196,25 @@ pub fn import_sidecar_lyrics(
     Ok(load_track_lyrics(audio_path))
 }
 
+/// Writes UTF-8 lyrics text directly to the sidecar `.lrc` file beside `audio_path` and reloads it.
+pub fn save_sidecar_lyrics_text(
+    audio_path: &Path,
+    content: &str,
+) -> Result<TrackLyrics, LibraryError> {
+    if content.trim().is_empty() {
+        return Err(LibraryError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "lyrics content is empty",
+        )));
+    }
+    let dest = audio_path.with_extension("lrc");
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&dest, content.as_bytes())?;
+    Ok(load_track_lyrics(audio_path))
+}
+
 /// Parses `.lrc` content (`[mm:ss.xx]`, `[mm:ss,xx]`, `[mm:ss:xx]`, `[hh:mm:ss.xx]`, multi-tag lines,
 /// `[offset:+/-ms]`, and Enhanced LRC inline `<mm:ss.xx>` tags) into stably sorted lines.
 pub fn parse_lrc(content: &str) -> Vec<LyricLine> {

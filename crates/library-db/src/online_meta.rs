@@ -292,6 +292,204 @@ pub fn enrich_scanned_track(
     fallback
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineLyricsMatch {
+    pub track_name: String,
+    pub artist_name: String,
+    pub album_name: Option<String>,
+    pub duration_sec: Option<f64>,
+    pub synced_lyrics: Option<String>,
+    pub plain_lyrics: Option<String>,
+    pub source: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LrclibRecord {
+    track_name: Option<String>,
+    artist_name: Option<String>,
+    album_name: Option<String>,
+    duration: Option<f64>,
+    synced_lyrics: Option<String>,
+    plain_lyrics: Option<String>,
+}
+
+impl LrclibRecord {
+    fn into_match(self) -> Option<OnlineLyricsMatch> {
+        let synced_lyrics = self.synced_lyrics.filter(|s| !s.trim().is_empty());
+        let plain_lyrics = self.plain_lyrics.filter(|s| !s.trim().is_empty());
+        if synced_lyrics.is_none() && plain_lyrics.is_none() {
+            return None;
+        }
+        Some(OnlineLyricsMatch {
+            track_name: self.track_name.unwrap_or_default(),
+            artist_name: self.artist_name.unwrap_or_default(),
+            album_name: self.album_name.filter(|s| !s.trim().is_empty()),
+            duration_sec: self.duration.filter(|d| d.is_finite() && *d > 0.0),
+            synced_lyrics,
+            plain_lyrics,
+            source: "LRCLIB".into(),
+        })
+    }
+}
+
+/// Parses an LRCLIB `/api/search` JSON array into usable lyrics candidates.
+pub fn parse_lrclib_search_json(json_str: &str) -> Result<Vec<OnlineLyricsMatch>, LibraryError> {
+    let parsed: Vec<LrclibRecord> = serde_json::from_str(json_str)?;
+    Ok(parsed.into_iter().filter_map(LrclibRecord::into_match).collect())
+}
+
+fn normalize_cmp(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Ranks LRCLIB candidates, strongly preferring synced lyrics and matching duration/title/artist.
+pub fn pick_best_lyrics_match(
+    candidates: &[OnlineLyricsMatch],
+    title: &str,
+    artist: &str,
+    duration_ms: Option<u64>,
+) -> Option<OnlineLyricsMatch> {
+    let target_title = normalize_cmp(title);
+    let target_artist = normalize_cmp(artist);
+    let ignore_artist = target_artist.is_empty() || target_artist == "unknown artist";
+    let target_sec = duration_ms.filter(|d| *d > 0).map(|d| d as f64 / 1000.0);
+
+    candidates
+        .iter()
+        .filter(|c| {
+            c.synced_lyrics.as_deref().is_some_and(|s| !s.trim().is_empty())
+                || c.plain_lyrics.as_deref().is_some_and(|s| !s.trim().is_empty())
+        })
+        .max_by_key(|c| {
+            let mut score: i64 = 0;
+            if c.synced_lyrics.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                score += 100;
+            }
+            if let (Some(want), Some(got)) = (target_sec, c.duration_sec) {
+                let diff = (want - got).abs();
+                score += if diff <= 2.0 {
+                    40
+                } else if diff <= 5.0 {
+                    25
+                } else if diff <= 10.0 {
+                    10
+                } else if diff > 20.0 {
+                    -30
+                } else {
+                    0
+                };
+            }
+            let cand_title = normalize_cmp(&c.track_name);
+            if !target_title.is_empty() && !cand_title.is_empty() {
+                if cand_title == target_title {
+                    score += 30;
+                } else if cand_title.contains(&target_title) || target_title.contains(&cand_title) {
+                    score += 15;
+                }
+            }
+            if !ignore_artist {
+                let cand_artist = normalize_cmp(&c.artist_name);
+                if !cand_artist.is_empty() {
+                    if cand_artist == target_artist {
+                        score += 30;
+                    } else if cand_artist.contains(&target_artist)
+                        || target_artist.contains(&cand_artist)
+                    {
+                        score += 15;
+                    }
+                }
+            }
+            score
+        })
+        .cloned()
+}
+
+/// Fetches synced (or plain fallback) lyrics from LRCLIB (`/api/get` then `/api/search`).
+pub fn fetch_online_lyrics(
+    title: &str,
+    artist: &str,
+    album: Option<&str>,
+    duration_ms: Option<u64>,
+) -> Result<Option<OnlineLyricsMatch>, LibraryError> {
+    let clean_title = collapse_spaces(title);
+    let clean_artist = collapse_spaces(artist);
+    if clean_title.is_empty() {
+        return Ok(None);
+    }
+
+    let client = http_client()?;
+    let known_artist =
+        !clean_artist.is_empty() && !clean_artist.eq_ignore_ascii_case("Unknown Artist");
+
+    if known_artist {
+        let mut url = format!(
+            "https://lrclib.net/api/get?track_name={}&artist_name={}",
+            percent_encode_query(&clean_title),
+            percent_encode_query(&clean_artist)
+        );
+        if let Some(alb) = album
+            .map(collapse_spaces)
+            .filter(|a| !a.is_empty() && !a.eq_ignore_ascii_case("Unknown Album"))
+        {
+            url.push_str("&album_name=");
+            url.push_str(&percent_encode_query(&alb));
+        }
+        if let Some(ms) = duration_ms.filter(|d| *d > 0) {
+            let secs = (ms as f64 / 1000.0).round() as u64;
+            url.push_str(&format!("&duration={secs}"));
+        }
+
+        if let Ok(resp) = client.get(&url).send() {
+            if resp.status().is_success() {
+                if let Ok(text) = resp.text() {
+                    if let Ok(record) = serde_json::from_str::<LrclibRecord>(&text) {
+                        if let Some(matched) = record.into_match() {
+                            return Ok(Some(matched));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let query = clean_query_from_track(&clean_title, &clean_artist);
+    if query.is_empty() {
+        return Ok(None);
+    }
+    let search_url = format!(
+        "https://lrclib.net/api/search?q={}",
+        percent_encode_query(&query)
+    );
+    let resp = client
+        .get(&search_url)
+        .send()
+        .map_err(|e| LibraryError::Io(std::io::Error::other(e.to_string())))?;
+    if !resp.status().is_success() {
+        return Err(LibraryError::Io(std::io::Error::other(format!(
+            "LRCLIB lookup returned HTTP {}",
+            resp.status()
+        ))));
+    }
+    let text = resp
+        .text()
+        .map_err(|e| LibraryError::Io(std::io::Error::other(e.to_string())))?;
+    let candidates = parse_lrclib_search_json(&text)?;
+    Ok(pick_best_lyrics_match(
+        &candidates,
+        &clean_title,
+        &clean_artist,
+        duration_ms,
+    ))
+}
+
 fn http_client() -> Result<reqwest::blocking::Client, LibraryError> {
     reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(8))
@@ -565,5 +763,47 @@ mod tests {
         assert!(!is_trusted_artwork_url("https://localhost/secret"));
         assert!(!is_trusted_artwork_url("https://evil.example/cover.jpg"));
         assert!(!is_trusted_artwork_url("https://user:pass@is1-ssl.mzstatic.com/a.jpg"));
+    }
+
+    #[test]
+    fn parses_and_ranks_lrclib_candidates_preferring_synced_and_duration() {
+        let json = r#"[
+            {
+                "trackName": "Run Away With Me",
+                "artistName": "Carly Rae Jepsen",
+                "albumName": "Emotion",
+                "duration": 252.0,
+                "plainLyrics": "You're stuck in my head",
+                "syncedLyrics": null
+            },
+            {
+                "trackName": "Run Away With Me (Live)",
+                "artistName": "Carly Rae Jepsen",
+                "albumName": "Live",
+                "duration": 310.0,
+                "plainLyrics": "Live",
+                "syncedLyrics": "[00:10.00]Live"
+            },
+            {
+                "trackName": "Run Away With Me",
+                "artistName": "Carly Rae Jepsen",
+                "albumName": "E•MO•TION",
+                "duration": 251.0,
+                "plainLyrics": "You're stuck in my head",
+                "syncedLyrics": "[00:16.53] You're stuck in my head"
+            }
+        ]"#;
+        let parsed = parse_lrclib_search_json(json).expect("parse lrclib json");
+        assert_eq!(parsed.len(), 3);
+        let best = pick_best_lyrics_match(
+            &parsed,
+            "Run Away with Me",
+            "Carly Rae Jepsen",
+            Some(252_312),
+        )
+        .expect("best match");
+        assert_eq!(best.album_name.as_deref(), Some("E•MO•TION"));
+        assert!(best.synced_lyrics.as_deref().unwrap().starts_with("[00:16.53]"));
+        assert_eq!(best.source, "LRCLIB");
     }
 }
