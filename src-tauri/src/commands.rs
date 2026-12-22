@@ -7,12 +7,13 @@ use audio_core::{
 };
 use lan_sync::{LanPeer, RemoteTrackInfo, SyncNodeInfo};
 use library_db::{
-    clean_query_from_track, enrich_scanned_track, find_sidecar_lrc, import_sidecar_lyrics,
-    is_lyrics_file, is_supported_audio, load_track_lyrics, needs_online_enrichment,
-    parse_audio_file, search_online_metadata as lookup_online_metadata, write_track_tags,
-    AlbumSummary, ArtistSummary, FolderSummary, ListeningRange, ListeningStatsReport,
-    MergeSummary, OnlineMetadataMatch, PlaylistDetail, ScanResult, ScannedTrack,
-    SmartPlaylistSpec, TrackLyrics, TrackMeta, TrackTagUpdate,
+    clean_query_from_track, enrich_scanned_track, fetch_online_lyrics, find_sidecar_lrc,
+    import_sidecar_lyrics, is_lyrics_file, is_supported_audio, load_track_lyrics,
+    needs_online_enrichment, parse_audio_file, save_sidecar_lyrics_text,
+    search_online_metadata as lookup_online_metadata, write_track_tags, AlbumSummary,
+    ArtistSummary, FolderSummary, ListeningRange, ListeningStatsReport, MergeSummary,
+    OnlineMetadataMatch, PlaylistDetail, ScanResult, ScannedTrack, SmartPlaylistSpec,
+    TrackLyrics, TrackMeta, TrackTagUpdate,
 };
 use serde::Serialize;
 use std::collections::HashSet;
@@ -576,6 +577,46 @@ pub fn import_track_lyrics(
     import_sidecar_lyrics(Path::new(&lyrics_path), Path::new(&path)).map_err(|e| e.to_string())
 }
 
+fn fetch_and_save_lyrics_for_meta(meta: &TrackMeta) -> Result<Option<TrackLyrics>, String> {
+    let matched = fetch_online_lyrics(
+        &meta.title,
+        &meta.artist,
+        Some(&meta.album),
+        Some(meta.duration_ms),
+    )
+    .map_err(|e| e.to_string())?;
+    let Some(m) = matched else {
+        return Ok(None);
+    };
+    let content = m.synced_lyrics.or(m.plain_lyrics);
+    let Some(text) = content.filter(|s| !s.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let saved = save_sidecar_lyrics_text(Path::new(&meta.path), &text).map_err(|e| e.to_string())?;
+    Ok(Some(saved))
+}
+
+#[tauri::command]
+pub async fn fetch_track_lyrics_online(
+    state: State<'_, AppState>,
+    track_id: String,
+) -> Result<TrackLyrics, String> {
+    let track = {
+        let db = state.db.lock().map_err(|e| e.to_string())?;
+        db.get_track(&track_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("track not found: {track_id}"))?
+    };
+
+    let title = track.title.clone();
+    let artist = track.artist.clone();
+    let fetched = tauri::async_runtime::spawn_blocking(move || fetch_and_save_lyrics_for_meta(&track))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    fetched.ok_or_else(|| format!("No online lyrics found for \"{title}\" — {artist}"))
+}
+
 #[tauri::command]
 pub fn update_track_tags(
     app: AppHandle,
@@ -949,7 +990,12 @@ pub async fn enrich_track_metadata(
                 matches.remove(0)
             }
         };
-        Ok(enrich_scanned_track(&scanned, &chosen))
+        let enriched_track = enrich_scanned_track(&scanned, &chosen);
+        let existing_lyrics = load_track_lyrics(Path::new(&enriched_track.meta.path));
+        if existing_lyrics.synced.is_empty() && existing_lyrics.unsynced.is_none() {
+            let _ = fetch_and_save_lyrics_for_meta(&enriched_track.meta);
+        }
+        Ok(enriched_track)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -1121,8 +1167,6 @@ pub async fn import_local_paths(
             }
         }
 
-        let imported_lyrics = imported_lrc_targets.len();
-
         let mut enriched = 0usize;
         if auto_enrich && !items.is_empty() {
             // ponytail: cap 25 per batch to avoid public API rate limits; move to background queue for bulk multi-album tagging
@@ -1155,7 +1199,35 @@ pub async fn import_local_paths(
                     }
                 }
             }
+
+            let lyrics_targets: Vec<usize> = items
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| {
+                    let existing = load_track_lyrics(Path::new(&s.meta.path));
+                    existing.synced.is_empty() && existing.unsynced.is_none()
+                })
+                .map(|(idx, _)| idx)
+                .take(25)
+                .collect();
+            let lyrics_total = lyrics_targets.len();
+            for (step, item_idx) in lyrics_targets.into_iter().enumerate() {
+                let _ = app_clone.emit(
+                    "plinth://import-status",
+                    ImportStatusPayload {
+                        phase: "lyrics".into(),
+                        message: format!("Fetching lyrics online: {}", items[item_idx].meta.title),
+                        done: step + 1,
+                        total: lyrics_total,
+                    },
+                );
+                if let Ok(Some(_)) = fetch_and_save_lyrics_for_meta(&items[item_idx].meta) {
+                    imported_lrc_targets.insert(Path::new(&items[item_idx].meta.path).with_extension("lrc"));
+                }
+            }
         }
+
+        let imported_lyrics = imported_lrc_targets.len();
 
         Ok((
             items,
