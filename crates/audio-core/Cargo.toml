@@ -9,7 +9,7 @@ serde.workspace = true
 thiserror.workspace = true
 symphonia = { version = "0.5", features = ["flac", "wav", "alac", "mp3", "aac", "isomp4", "ogg", "vorbis", "pcm", "aiff"] }
 cpal = "0.15"
-ringbuf = "0.4"
+ringbuf = "0.5"
 crossbeam-channel = "0.5"
 
 [dev-dependencies]
