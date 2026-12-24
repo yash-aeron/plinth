@@ -143,7 +143,11 @@ export function EditorialRail({
   return (
     <aside
       className={`editorial-rail ${openMobile ? 'is-mobile-open' : ''}`}
-      aria-label="Queue, lyrics, and DSP signal chain"
+      aria-label={
+        studioMode
+          ? 'Queue, lyrics, and audio signal controls'
+          : 'Queue, lyrics, and sound controls'
+      }
     >
       <div className="rail-tabs">
         {(['queue', 'lyrics', 'signal'] as RailTab[]).map((tab) => (

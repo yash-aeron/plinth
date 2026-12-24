@@ -985,7 +985,8 @@ button:focus-visible,
 }
 
 @container stage (max-width: 520px) {
-  .console-controls-row {
+  .console-controls-row,
+  .console-controls-row.is-simple {
     grid-template-columns: 1fr;
     gap: 14px;
   }
@@ -1038,23 +1039,39 @@ button:focus-visible,
   }
 
   .stage-primary {
-    padding: 18px 18px 14px;
-    gap: 14px;
+    padding: 14px 16px 18px;
+    gap: 10px;
   }
 
   .sleeve-deck-row {
     grid-template-columns: 1fr;
-    gap: 18px;
+    gap: 14px;
   }
 
   .sleeve-frame {
-    max-width: 300px;
+    max-width: 240px;
     margin: 0 auto;
   }
 
-  .console-controls-row {
+  .console-controls-row,
+  .console-controls-row.is-simple {
     grid-template-columns: 1fr;
     gap: 14px;
+  }
+
+  .transport-group {
+    flex-wrap: nowrap;
+    justify-content: center;
+  }
+
+  .col-num,
+  .col-album {
+    display: none;
+  }
+
+  .editorial-table th,
+  .editorial-table td {
+    padding: 10px 6px;
   }
 
   .editorial-page {
@@ -1279,6 +1296,16 @@ button:focus-visible,
   margin: 4px 2px;
 }
 
+.track-table-wrap {
+  width: 100%;
+  overflow: visible;
+}
+
+.popover-menu.is-upward {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
 /* Inline Links (Artist / Album on Now Playing) */
 .inline-link-btn {
   display: inline;
@@ -1361,9 +1388,10 @@ button:focus-visible,
   }
 
   .toast-banner {
+    top: calc(var(--titlebar-height) + 10px);
+    bottom: auto;
     right: 12px;
     left: 12px;
-    bottom: 120px;
     text-align: center;
   }
 }

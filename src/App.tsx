@@ -319,11 +319,13 @@ export function App() {
   const [folderTracks, setFolderTracks] = useState<DisplayTrack[]>([]);
   const [selectedPlaylist, setSelectedPlaylist] = useState<PlaylistDetail | null>(null);
   const [playlistTracks, setPlaylistTracks] = useState<DisplayTrack[]>([]);
+  const [previewPlaylistTracks, setPreviewPlaylistTracks] = useState<Record<string, string[]>>({});
   const [likedIds, setLikedIds] = useState<Set<string>>(() =>
     inTauri ? new Set() : new Set(initialPrefs.previewLikedIds),
   );
   const [recentlyPlayed, setRecentlyPlayed] = useState<DisplayTrack[]>([]);
   const [npPlaylistOpen, setNpPlaylistOpen] = useState(false);
+  const npPlaylistRef = useRef<HTMLDivElement | null>(null);
   const [showTrackSpecs, setShowTrackSpecs] = useState(false);
   const [activeSleepMinutes, setActiveSleepMinutes] = useState<number | null>(null);
   const [browseRequest, setBrowseRequest] = useState<{
@@ -466,30 +468,36 @@ export function App() {
     if (!inTauri) return;
 
     const p = initialPrefsRef.current;
-    // Apply persisted preferences to native engine before subscribing.
-    void Promise.all([
-      setNativeVolumeDb(p.volumeDb),
-      setNativeMuted(p.muted),
-      setNativeShuffle(p.shuffle),
-      setNativeRepeatMode(p.repeatMode),
-      setNativeCrossfadeMs(p.crossfadeMs),
-      setNativeReplayGainMode(p.replayGain),
-    ]).catch(() => {
-      // Ignore startup sync errors.
-    });
+    // Apply persisted preferences before reading queue/playback state so startup defaults don't clobber them.
+    void (async () => {
+      await Promise.all([
+        setNativeVolumeDb(p.volumeDb),
+        setNativeMuted(p.muted),
+        setNativeShuffle(p.shuffle),
+        setNativeRepeatMode(p.repeatMode),
+        setNativeCrossfadeMs(p.crossfadeMs),
+        setNativeReplayGainMode(p.replayGain),
+      ]).catch(() => {
+        // Ignore startup sync errors.
+      });
 
-    void refreshLibrary();
-    void getEqConfig().then(setEqConfig);
-    void listEqPresets().then(setEqPresets);
-    void getSleepTimer().then(setSleepTimerStatus);
-    void getPlaybackState().then((snap) => {
-      setIsPlaying(snap.status === 'playing');
-      setPositionSec(snap.positionMs / 1000);
-      setSpeed(snap.speed);
-      setPitchSemitones(snap.pitchSemitones);
-      setSpeedPitchMode(snap.speedPitchMode);
-      if (snap.trackId) setCurrentTrackId(snap.trackId);
-    });
+      await Promise.all([
+        refreshLibrary(),
+        getEqConfig().then(setEqConfig),
+        listEqPresets().then(setEqPresets),
+        getSleepTimer().then(setSleepTimerStatus),
+        getPlaybackState().then((snap) => {
+          setIsPlaying(snap.status === 'playing');
+          setPositionSec(snap.positionMs / 1000);
+          setSpeed(snap.speed);
+          setPitchSemitones(snap.pitchSemitones);
+          setSpeedPitchMode(snap.speedPitchMode);
+          if (snap.trackId) setCurrentTrackId(snap.trackId);
+        }),
+      ]).catch(() => {
+        // Ignore initial load errors.
+      });
+    })();
 
     const unsubs: Promise<() => void>[] = [
       onPlaybackUpdate((snap) => {
@@ -615,6 +623,18 @@ export function App() {
       setLyricsLoadedForId(activeTrackId);
     }
   }, [inTauri, activeTrackId]);
+
+  // Close Now Playing "+ Playlist" popover when clicking outside.
+  useEffect(() => {
+    if (!npPlaylistOpen) return;
+    const onDocMouseDown = (e: MouseEvent) => {
+      if (npPlaylistRef.current && !npPlaylistRef.current.contains(e.target as Node)) {
+        setNpPlaylistOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocMouseDown);
+    return () => document.removeEventListener('mousedown', onDocMouseDown);
+  }, [npPlaylistOpen]);
 
   // Reset specs disclosure when active track changes.
   useEffect(() => {
@@ -913,6 +933,7 @@ export function App() {
         trackCount: trackIds.length,
         updatedAtUnix: Math.floor(Date.now() / 1000),
       };
+      setPreviewPlaylistTracks((prev) => ({ ...prev, [mockPl.id]: [...trackIds] }));
       setPlaylists((prev) => [mockPl, ...prev]);
       showToast(`Created playlist "${clean}"`);
       return mockPl;
@@ -925,10 +946,26 @@ export function App() {
       if (inTauri) {
         await addTrackToPlaylist(playlistId, trackId);
         await refreshLibrary();
+      } else {
+        setPreviewPlaylistTracks((prev) => {
+          const cur = prev[playlistId] ?? [];
+          if (cur.includes(trackId)) return prev;
+          const nextIds = [...cur, trackId];
+          setPlaylists((pls) =>
+            pls.map((p) => (p.id === playlistId ? { ...p, trackCount: nextIds.length } : p)),
+          );
+          if (selectedPlaylist?.id === playlistId) {
+            const byId = new Map(libraryTracks.map((t) => [t.id, t]));
+            setPlaylistTracks(
+              nextIds.map((id) => byId.get(id)).filter((t): t is DisplayTrack => Boolean(t)),
+            );
+          }
+          return { ...prev, [playlistId]: nextIds };
+        });
       }
       showToast(`Added to "${playlistName}"`);
     },
-    [inTauri, refreshLibrary, showToast],
+    [inTauri, refreshLibrary, showToast, selectedPlaylist?.id, libraryTracks],
   );
 
   const handleOpenAlbumInLibrary = useCallback((album: string, artist: string) => {
@@ -1356,6 +1393,10 @@ export function App() {
     if (inTauri) {
       const rows = await getPlaylistTracks(playlist.id);
       setPlaylistTracks(rows.map((t, idx) => toDisplayTrack(t, idx)));
+    } else {
+      const ids = previewPlaylistTracks[playlist.id] ?? [];
+      const byId = new Map(libraryTracks.map((t) => [t.id, t]));
+      setPlaylistTracks(ids.map((id) => byId.get(id)).filter((t): t is DisplayTrack => Boolean(t)));
     }
   };
 
@@ -1612,7 +1653,7 @@ export function App() {
                                 <span>{activeIsLiked ? 'Liked' : 'Like'}</span>
                               </button>
 
-                              <div className="popover-anchor">
+                              <div className="popover-anchor" ref={npPlaylistRef}>
                                 <button
                                   type="button"
                                   className="hardware-pill"
@@ -1867,6 +1908,8 @@ export function App() {
                 currentTrackId={currentTrack?.id ?? ''}
                 searchFocusSignal={searchFocusSignal}
                 browseRequest={browseRequest}
+                onConsumeSearchFocus={() => setSearchFocusSignal(0)}
+                onConsumeBrowseRequest={() => setBrowseRequest(null)}
                 onDismissNotice={() => setImportNotice(null)}
                 onSearch={handleSearch}
                 onPlayList={handlePlayList}
@@ -1955,7 +1998,13 @@ export function App() {
                 }}
                 onDeletePlaylist={async (id: string) => {
                   if (!inTauri) {
+                    setPreviewPlaylistTracks((prev) => {
+                      const next = { ...prev };
+                      delete next[id];
+                      return next;
+                    });
                     setPlaylists((prev) => prev.filter((p) => p.id !== id));
+                    setSelectedPlaylist((prev) => (prev && prev.id === id ? null : prev));
                     showToast('Playlist deleted');
                     return;
                   }
@@ -1981,6 +2030,18 @@ export function App() {
                     await refreshLibrary();
                     const rows = await getPlaylistTracks(playlistId);
                     setPlaylistTracks(rows.map((t, idx) => toDisplayTrack(t, idx)));
+                  } else {
+                    setPreviewPlaylistTracks((prev) => {
+                      const nextIds = (prev[playlistId] ?? []).filter((id) => id !== trackId);
+                      setPlaylists((pls) =>
+                        pls.map((p) => (p.id === playlistId ? { ...p, trackCount: nextIds.length } : p)),
+                      );
+                      const byId = new Map(libraryTracks.map((t) => [t.id, t]));
+                      setPlaylistTracks(
+                        nextIds.map((id) => byId.get(id)).filter((t): t is DisplayTrack => Boolean(t)),
+                      );
+                      return { ...prev, [playlistId]: nextIds };
+                    });
                   }
                   showToast('Removed from playlist');
                 }}
@@ -2033,7 +2094,7 @@ export function App() {
           <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
             {(
               [
-                ['now-playing', 'Deck', Disc3],
+                ['now-playing', studioMode ? 'Deck' : 'Playing', Disc3],
                 ['library', 'Library', Library],
                 ['stats', 'Stats', BarChart2],
                 ['sync', 'Devices', Radio],

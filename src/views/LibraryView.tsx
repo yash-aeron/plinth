@@ -73,6 +73,8 @@ interface LibraryViewProps {
   currentTrackId: string;
   searchFocusSignal: number;
   browseRequest: BrowseRequest | null;
+  onConsumeSearchFocus: () => void;
+  onConsumeBrowseRequest: () => void;
   onDismissNotice: () => void;
   onSearch: (query: string) => void;
   onPlayList: (list: DisplayTrack[], startIndex: number, shuffle?: boolean) => void;
@@ -179,6 +181,8 @@ export function LibraryView({
   currentTrackId,
   searchFocusSignal,
   browseRequest,
+  onConsumeSearchFocus,
+  onConsumeBrowseRequest,
   onDismissNotice,
   onSearch,
   onPlayList,
@@ -243,8 +247,9 @@ export function LibraryView({
     if (searchFocusSignal > 0) {
       searchInputRef.current?.focus();
       searchInputRef.current?.select();
+      onConsumeSearchFocus();
     }
-  }, [searchFocusSignal]);
+  }, [searchFocusSignal, onConsumeSearchFocus]);
 
   // Close menus on Escape
   useEffect(() => {
@@ -302,6 +307,7 @@ export function LibraryView({
         void onLoadAlbumTracks(browseRequest.album, browseRequest.artist).then(setAlbumTracks);
       }
     }
+    onConsumeBrowseRequest();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [browseRequest?.seq]);
 
@@ -363,14 +369,14 @@ export function LibraryView({
   };
 
   const renderTrackTable = (list: DisplayTrack[], removablePlaylistId?: string) => (
-    <div style={{ overflowX: 'auto' }}>
+    <div className="track-table-wrap">
       <table className="editorial-table">
         <thead>
           <tr>
-            <th style={{ width: 42 }}>#</th>
+            <th className="col-num" style={{ width: 42 }}>#</th>
             <th style={{ width: 32 }} aria-label="Liked" />
             <th>Title</th>
-            <th>Album</th>
+            <th className="col-album">Album</th>
             {studioMode && (
               <>
                 <th>Format</th>
@@ -387,6 +393,7 @@ export function LibraryView({
             const isLiked = likedIds.has(track.id);
             const plOpen = openRowPlaylistId === track.id;
             const moreOpen = openRowMoreId === track.id;
+            const openUpward = idx >= 2 && idx >= list.length - 2;
             return (
               <tr
                 key={`${track.id}-${idx}`}
@@ -400,7 +407,7 @@ export function LibraryView({
                 title="Click to play · Double-click to open Now Playing"
               >
                 <td
-                  className="font-mono"
+                  className="col-num font-mono"
                   style={{ fontSize: 11, color: isPlaying ? 'var(--accent)' : 'var(--text-tertiary)' }}
                 >
                   {String(idx + 1).padStart(2, '0')}
@@ -424,7 +431,7 @@ export function LibraryView({
                     {track.year ? ` · ${track.year}` : ''}
                   </div>
                 </td>
-                <td className="font-editorial" style={{ fontSize: 16 }}>
+                <td className="col-album font-editorial" style={{ fontSize: 16 }}>
                   {track.album}
                 </td>
                 {studioMode && (
@@ -476,7 +483,7 @@ export function LibraryView({
                         <Plus size={12} />
                       </button>
                       {plOpen && (
-                        <div className="popover-menu" style={{ minWidth: 200 }}>
+                        <div className={`popover-menu ${openUpward ? 'is-upward' : ''}`} style={{ minWidth: 200 }}>
                           {staticPlaylists.length === 0 ? (
                             <div
                               className="font-mono"
@@ -560,7 +567,7 @@ export function LibraryView({
                           <MoreHorizontal size={13} />
                         </button>
                         {moreOpen && (
-                          <div className="popover-menu" style={{ minWidth: 190 }}>
+                          <div className={`popover-menu ${openUpward ? 'is-upward' : ''}`} style={{ minWidth: 190 }}>
                             {isTauri && (
                               <>
                                 <button
@@ -1382,7 +1389,8 @@ export function LibraryView({
                   >
                     {selectedAlbum.artist}
                   </button>
-                  {selectedAlbum.year ? ` · ${selectedAlbum.year}` : ''} · {albumTracks.length} songs ·{' '}
+                  {selectedAlbum.year ? ` · ${selectedAlbum.year}` : ''} · {albumTracks.length}{' '}
+                  {albumTracks.length === 1 ? 'song' : 'songs'} ·{' '}
                   {formatTime(albumTracks.reduce((s, t) => s + t.durationSec, 0))}
                 </div>
                 {albumTracks.length > 0 && (
@@ -1505,7 +1513,8 @@ export function LibraryView({
                 {selectedArtist}
               </h2>
               <div className="font-mono" style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 4 }}>
-                {artistAlbums.length} {artistAlbums.length === 1 ? 'album' : 'albums'} · {artistTracks.length} songs
+                {artistAlbums.length} {artistAlbums.length === 1 ? 'album' : 'albums'} · {artistTracks.length}{' '}
+                {artistTracks.length === 1 ? 'song' : 'songs'}
               </div>
             </div>
             {artistAlbums.length > 1 && (
@@ -1678,8 +1687,10 @@ export function LibraryView({
                     onChange={(e) => setSortBy(e.target.value as SortKey)}
                     aria-label="Sort songs"
                     style={{
-                      height: 26,
-                      padding: '0 6px',
+                      height: 28,
+                      lineHeight: '26px',
+                      padding: '0 8px',
+                      verticalAlign: 'middle',
                       border: '1px solid var(--border-strong)',
                       background: 'var(--bg-elevated)',
                       fontSize: 11,
