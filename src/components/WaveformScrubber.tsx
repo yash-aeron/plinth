@@ -6,6 +6,7 @@ interface WaveformScrubberProps {
   durationSec: number;
   onSeek: (nextSec: number) => void;
   loopRange: [number, number] | null;
+  statusLabel?: string;
 }
 
 export function formatTime(seconds: number): string {
@@ -21,6 +22,7 @@ export function WaveformScrubber({
   durationSec,
   onSeek,
   loopRange,
+  statusLabel,
 }: WaveformScrubberProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [hoverSec, setHoverSec] = useState<number | null>(null);
@@ -111,7 +113,7 @@ export function WaveformScrubber({
             ? `CUE ${formatTime(hoverSec)}`
             : loopRange
               ? `A–B ${formatTime(loopRange[0])} → ${formatTime(loopRange[1])}`
-              : 'GAPLESS / 0.0 dB'}
+              : (statusLabel ?? '')}
         </span>
         <span>−{formatTime(Math.max(0, durationSec - positionSec))}</span>
       </div>

@@ -1,4 +1,4 @@
-import { useRef, type PointerEvent } from 'react';
+import { useRef, type PointerEvent, type WheelEvent } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
 
 interface PrecisionFaderProps {
@@ -7,6 +7,7 @@ interface PrecisionFaderProps {
   min: number;
   max: number;
   step?: number;
+  defaultValue?: number;
   unit?: string;
   ticks?: string[];
   muted?: boolean;
@@ -21,6 +22,7 @@ export function PrecisionFader({
   min,
   max,
   step = 0.5,
+  defaultValue,
   unit = '',
   ticks,
   muted = false,
@@ -57,6 +59,12 @@ export function PrecisionFader({
     draggingRef.current = false;
   };
 
+  const handleWheel = (e: WheelEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? step : -step;
+    onChange(Number(Math.min(max, Math.max(min, value + delta)).toFixed(3)));
+  };
+
   const displayText = muted
     ? 'MUTE'
     : formatValue
@@ -64,7 +72,7 @@ export function PrecisionFader({
       : `${value > 0 && min < 0 ? '+' : ''}${value.toFixed(1)}${unit}`;
 
   return (
-    <div className="fader-unit">
+    <div className="fader-unit" onWheel={handleWheel}>
       <div className="fader-header">
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           {onToggleMute && (
@@ -94,10 +102,14 @@ export function PrecisionFader({
         aria-valuemin={min}
         aria-valuemax={max}
         aria-valuenow={value}
+        title={defaultValue !== undefined ? 'Scroll to adjust · Double-click to reset' : 'Scroll to adjust'}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
+        onDoubleClick={() => {
+          if (defaultValue !== undefined) onChange(defaultValue);
+        }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
             onChange(Math.min(max, Number((value + step).toFixed(3))));

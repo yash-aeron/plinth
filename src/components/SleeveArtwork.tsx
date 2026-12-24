@@ -24,6 +24,7 @@ export interface DisplayTrack {
   waveform: number[];
   lyrics: MockTrack['lyrics'];
   coverHash?: string | null;
+  addedAtUnix?: number;
 }
 
 interface SleeveArtworkProps {
@@ -32,6 +33,7 @@ interface SleeveArtworkProps {
   onSwipeNext: () => void;
   onSwipePrev: () => void;
   compact?: boolean;
+  showStamp?: boolean;
 }
 
 export function SleeveGraphic({
@@ -161,6 +163,7 @@ export function SleeveArtwork({
   onSwipeNext,
   onSwipePrev,
   compact = false,
+  showStamp = true,
 }: SleeveArtworkProps) {
   const startXRef = useRef<number | null>(null);
   const [dragOffset, setDragOffset] = useState(0);
@@ -205,7 +208,7 @@ export function SleeveArtwork({
       <div className="sleeve-inner">
         <SleeveGraphic track={track} coverDataUrl={coverDataUrl} />
       </div>
-      {!compact && <span className="sleeve-stamp">{track.codec}</span>}
+      {!compact && showStamp && <span className="sleeve-stamp">{track.codec}</span>}
     </div>
   );
 }

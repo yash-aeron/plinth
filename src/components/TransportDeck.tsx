@@ -1,10 +1,12 @@
-import { Pause, Play, Repeat, Shuffle, SkipBack, SkipForward } from 'lucide-react';
+import { Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward } from 'lucide-react';
+import type { RepeatMode } from '../lib/tauriBridge';
 
 interface TransportDeckProps {
   isPlaying: boolean;
   shuffle: boolean;
-  repeatOne: boolean;
+  repeatMode: RepeatMode;
   abState: 'off' | 'a-set' | 'active';
+  showAbLoop: boolean;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -16,8 +18,9 @@ interface TransportDeckProps {
 export function TransportDeck({
   isPlaying,
   shuffle,
-  repeatOne,
+  repeatMode,
   abState,
+  showAbLoop,
   onTogglePlay,
   onPrev,
   onNext,
@@ -25,6 +28,13 @@ export function TransportDeck({
   onToggleRepeat,
   onCycleAbLoop,
 }: TransportDeckProps) {
+  const repeatLabel =
+    repeatMode === 'off'
+      ? 'Repeat: Off'
+      : repeatMode === 'all'
+        ? 'Repeat: All'
+        : 'Repeat: One';
+
   return (
     <div className="transport-group" role="group" aria-label="Playback transport">
       <button
@@ -41,8 +51,8 @@ export function TransportDeck({
         type="button"
         className="mech-btn"
         onClick={onPrev}
-        title="Previous track (P)"
-        aria-label="Previous track"
+        title="Previous song (Shift+← or P)"
+        aria-label="Previous song"
       >
         <SkipBack size={15} />
       </button>
@@ -62,30 +72,33 @@ export function TransportDeck({
         type="button"
         className="mech-btn"
         onClick={onNext}
-        title="Next track (N)"
-        aria-label="Next track"
+        title="Next song (Shift+→ or N)"
+        aria-label="Next song"
       >
         <SkipForward size={15} />
       </button>
 
       <button
         type="button"
-        className={`mech-btn ${repeatOne ? 'is-engaged' : ''}`}
+        className={`mech-btn ${repeatMode !== 'off' ? 'is-engaged' : ''}`}
         onClick={onToggleRepeat}
-        title="Repeat track"
-        aria-pressed={repeatOne}
+        title={repeatLabel}
+        aria-label={repeatLabel}
+        aria-pressed={repeatMode !== 'off'}
       >
-        <Repeat size={14} />
+        {repeatMode === 'one' ? <Repeat1 size={14} /> : <Repeat size={14} />}
       </button>
 
-      <button
-        type="button"
-        className={`mech-btn ${abState !== 'off' ? 'is-engaged' : ''}`}
-        onClick={onCycleAbLoop}
-        title="Cycle A-B loop repeat"
-      >
-        <span>{abState === 'off' ? 'A–B' : abState === 'a-set' ? 'A→' : 'A↔B'}</span>
-      </button>
+      {(showAbLoop || abState !== 'off') && (
+        <button
+          type="button"
+          className={`mech-btn ${abState !== 'off' ? 'is-engaged' : ''}`}
+          onClick={onCycleAbLoop}
+          title="Cycle A-B loop repeat"
+        >
+          <span>{abState === 'off' ? 'A–B' : abState === 'a-set' ? 'A→' : 'A↔B'}</span>
+        </button>
+      )}
     </div>
   );
 }
