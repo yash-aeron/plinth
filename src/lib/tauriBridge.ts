@@ -574,6 +574,42 @@ export const queueReorder = (from: number, to: number) =>
 export const queueRemove = (index: number) =>
   invoke<QueueSnapshot>('queue_remove', { index });
 
+export const playTrackList = (
+  trackIds: string[],
+  startIndex?: number | null,
+  shuffle?: boolean | null,
+) =>
+  invoke<PlaybackSnapshot>('play_track_list', {
+    trackIds,
+    startIndex: startIndex ?? null,
+    shuffle: shuffle ?? null,
+  });
+
+export const queueClear = () => invoke<QueueSnapshot>('queue_clear');
+
+export const getLikedTrackIds = () => invoke<string[]>('get_liked_track_ids');
+
+export const toggleTrackLiked = (trackId: string) =>
+  invoke<boolean>('toggle_track_liked', { trackId });
+
+export const getRecentlyPlayed = (limit?: number) =>
+  invoke<TrackMeta[]>('get_recently_played', { limit: limit ?? 50 });
+
+export const getAlbumTracks = (album: string, artist: string) =>
+  invoke<TrackMeta[]>('get_album_tracks', { album, artist });
+
+export const getArtistTracks = (artist: string) =>
+  invoke<TrackMeta[]>('get_artist_tracks', { artist });
+
+export const addTrackToPlaylist = (playlistId: string, trackId: string) =>
+  invoke<void>('add_track_to_playlist', { playlistId, trackId });
+
+export const removeTrackFromPlaylist = (playlistId: string, trackId: string) =>
+  invoke<void>('remove_track_from_playlist', { playlistId, trackId });
+
+export const renamePlaylist = (playlistId: string, name: string) =>
+  invoke<void>('rename_playlist', { playlistId, name });
+
 export const getListeningStats = (range: ListeningRange, tzOffsetSecs: number) =>
   invoke<ListeningStatsReport>('get_listening_stats', { range, tzOffsetSecs });
 

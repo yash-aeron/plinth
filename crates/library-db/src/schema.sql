@@ -127,3 +127,8 @@ CREATE TABLE IF NOT EXISTS paired_peers (
 );
 
 CREATE INDEX IF NOT EXISTS idx_play_sessions_started ON play_sessions(started_at_unix);
+
+CREATE TABLE IF NOT EXISTS liked_tracks (
+    track_id TEXT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+    liked_at INTEGER NOT NULL
+);

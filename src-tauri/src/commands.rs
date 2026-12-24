@@ -1369,6 +1369,135 @@ fn copy_unique_audio_file(src: &Path, dest_dir: &Path) -> std::io::Result<PathBu
     Ok(direct)
 }
 
+#[tauri::command]
+pub fn play_track_list(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    track_ids: Vec<String>,
+    start_index: Option<usize>,
+    shuffle: Option<bool>,
+) -> Result<PlaybackSnapshot, String> {
+    if track_ids.is_empty() {
+        return Ok(state.engine.snapshot());
+    }
+    let idx = if let Some(i) = start_index {
+        i.min(track_ids.len() - 1)
+    } else if shuffle == Some(true) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as usize)
+            .unwrap_or(0);
+        nanos % track_ids.len()
+    } else {
+        0
+    };
+    let chosen_id = {
+        let mut q = state.queue.lock().map_err(|e| e.to_string())?;
+        q.set_tracks(track_ids, idx);
+        if let Some(sh) = shuffle {
+            q.shuffle = sh;
+        }
+        q.current_id().map(str::to_string)
+    };
+    let snap = if let Some(id) = chosen_id {
+        state.play_track_id(&app, &id)?
+    } else {
+        state.engine.snapshot()
+    };
+    if let Ok(qs) = state.queue_snapshot() {
+        let _ = app.emit("plinth://queue", &qs);
+    }
+    Ok(snap)
+}
+
+#[tauri::command]
+pub fn queue_clear(app: AppHandle, state: State<'_, AppState>) -> Result<QueueSnapshot, String> {
+    {
+        let mut q = state.queue.lock().map_err(|e| e.to_string())?;
+        q.clear_upcoming();
+    }
+    state.sync_preload_next();
+    let qs = state.queue_snapshot()?;
+    let _ = app.emit("plinth://queue", &qs);
+    Ok(qs)
+}
+
+#[tauri::command]
+pub fn get_liked_track_ids(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    db.list_liked_track_ids().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn toggle_track_liked(state: State<'_, AppState>, track_id: String) -> Result<bool, String> {
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    db.toggle_track_liked(&track_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_recently_played(
+    state: State<'_, AppState>,
+    limit: Option<u32>,
+) -> Result<Vec<TrackMeta>, String> {
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    db.list_recently_played_tracks(limit.unwrap_or(50))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_album_tracks(
+    state: State<'_, AppState>,
+    album: String,
+    artist: String,
+) -> Result<Vec<TrackMeta>, String> {
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    db.list_tracks_for_album(&album, &artist)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_artist_tracks(
+    state: State<'_, AppState>,
+    artist: String,
+) -> Result<Vec<TrackMeta>, String> {
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    db.list_tracks_for_artist(&artist)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn add_track_to_playlist(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    track_id: String,
+) -> Result<(), String> {
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    db.add_track_to_playlist(&playlist_id, &track_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn remove_track_from_playlist(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    track_id: String,
+) -> Result<(), String> {
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    db.remove_track_from_playlist(&playlist_id, &track_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn rename_playlist(
+    state: State<'_, AppState>,
+    playlist_id: String,
+    name: String,
+) -> Result<(), String> {
+    let db = state.db.lock().map_err(|e| e.to_string())?;
+    db.rename_playlist(&playlist_id, &name)
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

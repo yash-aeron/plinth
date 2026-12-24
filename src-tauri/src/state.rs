@@ -178,6 +178,27 @@ impl QueueManager {
             }
         }
     }
+
+    pub fn set_tracks(&mut self, ids: Vec<String>, start_index: usize) {
+        self.pending_shuffle_next = None;
+        self.current_index = if ids.is_empty() {
+            None
+        } else {
+            Some(start_index.min(ids.len() - 1))
+        };
+        self.items = ids;
+    }
+
+    pub fn clear_upcoming(&mut self) {
+        self.pending_shuffle_next = None;
+        if let Some(cur_id) = self.current_id().map(str::to_string) {
+            self.items = vec![cur_id];
+            self.current_index = Some(0);
+        } else {
+            self.items.clear();
+            self.current_index = None;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

@@ -176,6 +176,16 @@ pub fn run() {
             commands::search_online_metadata,
             commands::enrich_track_metadata,
             commands::import_local_paths,
+            commands::play_track_list,
+            commands::queue_clear,
+            commands::get_liked_track_ids,
+            commands::toggle_track_liked,
+            commands::get_recently_played,
+            commands::get_album_tracks,
+            commands::get_artist_tracks,
+            commands::add_track_to_playlist,
+            commands::remove_track_from_playlist,
+            commands::rename_playlist,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Plinth");

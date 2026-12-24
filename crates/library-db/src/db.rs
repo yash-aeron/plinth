@@ -595,6 +595,148 @@ impl LibraryDb {
             .execute("DELETE FROM eq_presets WHERE name = ?1", params![name])?;
         Ok(())
     }
+
+    pub fn list_liked_track_ids(&self) -> Result<Vec<String>, LibraryError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT track_id FROM liked_tracks ORDER BY liked_at DESC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn toggle_track_liked(&self, track_id: &str) -> Result<bool, LibraryError> {
+        let exists: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT track_id FROM liked_tracks WHERE track_id = ?1",
+                params![track_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_some() {
+            self.conn
+                .execute("DELETE FROM liked_tracks WHERE track_id = ?1", params![track_id])?;
+            Ok(false)
+        } else {
+            self.conn.execute(
+                "INSERT INTO liked_tracks(track_id, liked_at) VALUES (?1, ?2)",
+                params![track_id, unix_now()],
+            )?;
+            Ok(true)
+        }
+    }
+
+    pub fn list_recently_played_tracks(&self, limit: u32) -> Result<Vec<TrackMeta>, LibraryError> {
+        let clamped = limit.clamp(1, 200) as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT t.id, t.path, t.folder, t.title, t.artist, t.album, t.album_artist,
+                    t.track_number, t.disc_number, t.year, t.genre, t.composer,
+                    t.duration_ms, t.codec, t.sample_rate_hz, t.bit_depth, t.bitrate_kbps,
+                    t.lossless, t.bpm, t.replay_gain_track_db, t.replay_gain_album_db,
+                    t.cover_hash, t.sleeve_tint, t.added_at
+             FROM play_sessions ps
+             JOIN tracks t ON t.id = ps.track_id
+             GROUP BY t.id
+             ORDER BY MAX(ps.started_at_unix) DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![clamped], row_to_track)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn list_tracks_for_album(
+        &self,
+        album: &str,
+        artist: &str,
+    ) -> Result<Vec<TrackMeta>, LibraryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, path, folder, title, artist, album, album_artist,
+                    track_number, disc_number, year, genre, composer,
+                    duration_ms, codec, sample_rate_hz, bit_depth, bitrate_kbps,
+                    lossless, bpm, replay_gain_track_db, replay_gain_album_db,
+                    cover_hash, sleeve_tint, added_at
+             FROM tracks
+             WHERE album = ?1 AND COALESCE(album_artist, artist) = ?2
+             ORDER BY COALESCE(disc_number, 1), COALESCE(track_number, 0), title COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map(params![album, artist], row_to_track)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn list_tracks_for_artist(&self, artist: &str) -> Result<Vec<TrackMeta>, LibraryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, path, folder, title, artist, album, album_artist,
+                    track_number, disc_number, year, genre, composer,
+                    duration_ms, codec, sample_rate_hz, bit_depth, bitrate_kbps,
+                    lossless, bpm, replay_gain_track_db, replay_gain_album_db,
+                    cover_hash, sleeve_tint, added_at
+             FROM tracks
+             WHERE artist = ?1 OR album_artist = ?1
+             ORDER BY COALESCE(year, 9999), album COLLATE NOCASE, COALESCE(disc_number, 1), COALESCE(track_number, 0), title COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map(params![artist], row_to_track)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn add_track_to_playlist(
+        &self,
+        playlist_id: &str,
+        track_id: &str,
+    ) -> Result<(), LibraryError> {
+        let is_smart: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT is_smart FROM playlists WHERE id = ?1",
+                params![playlist_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if is_smart != Some(0) {
+            return Ok(());
+        }
+        let next_pos: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlist_id = ?1",
+            params![playlist_id],
+            |r| r.get(0),
+        )?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO playlist_tracks(playlist_id, track_id, position) VALUES (?1, ?2, ?3)",
+            params![playlist_id, track_id, next_pos],
+        )?;
+        self.conn.execute(
+            "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
+            params![unix_now(), playlist_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_track_from_playlist(
+        &self,
+        playlist_id: &str,
+        track_id: &str,
+    ) -> Result<(), LibraryError> {
+        self.conn.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2",
+            params![playlist_id, track_id],
+        )?;
+        self.conn.execute(
+            "UPDATE playlists SET updated_at = ?1 WHERE id = ?2",
+            params![unix_now(), playlist_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn rename_playlist(&self, playlist_id: &str, name: &str) -> Result<(), LibraryError> {
+        let clean = name.trim();
+        if clean.is_empty() {
+            return Ok(());
+        }
+        self.conn.execute(
+            "UPDATE playlists SET name = ?1, updated_at = ?2 WHERE id = ?3",
+            params![clean, unix_now(), playlist_id],
+        )?;
+        Ok(())
+    }
 }
 
 fn escape_like(input: &str) -> String {
@@ -842,5 +984,82 @@ mod tests {
         db.remove_folder("C:\\Music").unwrap();
         let remaining: Vec<String> = db.list_tracks().unwrap().into_iter().map(|t| t.id).collect();
         assert_eq!(remaining, vec!["a2".to_string(), "a3".to_string()]);
+    }
+
+    #[test]
+    fn likes_album_artist_queries_playlist_editing_and_recently_played_work() {
+        let mut db = LibraryDb::open_in_memory().expect("open in-memory db");
+        let t1 = sample_scanned_track("t1", "Track One", "Artist A", "Album One");
+        let mut t2 = sample_scanned_track("t2", "Track Two", "Artist A", "Album One");
+        t2.meta.track_number = Some(2);
+        let t3 = sample_scanned_track("t3", "Track Three", "Artist B", "Album Two");
+        db.upsert_scanned_entries(&[t1, t2, t3]).unwrap();
+
+        // Likes toggle on/off
+        assert!(db.toggle_track_liked("t1").unwrap());
+        assert_eq!(db.list_liked_track_ids().unwrap(), vec!["t1".to_string()]);
+        assert!(!db.toggle_track_liked("t1").unwrap());
+        assert!(db.list_liked_track_ids().unwrap().is_empty());
+
+        // Album & Artist queries
+        let album_tracks = db.list_tracks_for_album("Album One", "Artist A").unwrap();
+        assert_eq!(
+            album_tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["t1", "t2"]
+        );
+        let artist_tracks = db.list_tracks_for_artist("Artist B").unwrap();
+        assert_eq!(
+            artist_tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["t3"]
+        );
+
+        // Playlist add, remove, rename
+        let pl = db.create_static_playlist("Draft", &["t1".into()]).unwrap();
+        db.add_track_to_playlist(&pl.id, "t3").unwrap();
+        db.rename_playlist(&pl.id, "Renamed").unwrap();
+        let renamed = db.list_playlists().unwrap().into_iter().find(|p| p.id == pl.id).unwrap();
+        assert_eq!(renamed.name, "Renamed");
+        assert_eq!(renamed.track_count, 2);
+        db.remove_track_from_playlist(&pl.id, "t1").unwrap();
+        let remaining_pl = db.get_playlist_tracks(&pl.id).unwrap();
+        assert_eq!(remaining_pl.len(), 1);
+        assert_eq!(remaining_pl[0].id, "t3");
+
+        // Recently played distinct ordering
+        db.record_play_session(&crate::PlaySession {
+            id: "s1".into(),
+            track_id: "t1".into(),
+            device_id: "dev".into(),
+            started_at_unix: 100,
+            listened_ms: 10_000,
+            completion_ratio: 0.5,
+            skipped: false,
+        })
+        .unwrap();
+        db.record_play_session(&crate::PlaySession {
+            id: "s2".into(),
+            track_id: "t3".into(),
+            device_id: "dev".into(),
+            started_at_unix: 200,
+            listened_ms: 10_000,
+            completion_ratio: 0.5,
+            skipped: false,
+        })
+        .unwrap();
+        db.record_play_session(&crate::PlaySession {
+            id: "s3".into(),
+            track_id: "t1".into(),
+            device_id: "dev".into(),
+            started_at_unix: 300,
+            listened_ms: 10_000,
+            completion_ratio: 0.5,
+            skipped: false,
+        })
+        .unwrap();
+        let recent = db.list_recently_played_tracks(10).unwrap();
+        assert_eq!(
+            recent.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+            vec!["t1", "t3"]
+        );
     }
 }
