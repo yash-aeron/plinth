@@ -1,9 +1,10 @@
 import { Power, Save, Trash2, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { EqConfig, EqPreset } from '../lib/tauriBridge';
 
 interface EqualizerRackProps {
   open: boolean;
+  studioMode?: boolean;
   config: EqConfig;
   presets: EqPreset[];
   activePresetName: string;
@@ -20,6 +21,7 @@ function formatFreq(hz: number): string {
 
 export function EqualizerRack({
   open,
+  studioMode = false,
   config,
   presets,
   activePresetName,
@@ -30,6 +32,15 @@ export function EqualizerRack({
   onDeletePreset,
 }: EqualizerRackProps) {
   const [newPresetName, setNewPresetName] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -78,11 +89,13 @@ export function EqualizerRack({
           }}
         >
           <div>
-            <div className="track-kicker">
-              <span>BIQUAD DSP / 10-BAND GRAPHIC &amp; PARAMETRIC</span>
-            </div>
-            <h2 className="font-editorial" style={{ margin: '4px 0 0', fontSize: 28, fontWeight: 400 }}>
-              Equalizer Rack
+            {studioMode && (
+              <div className="track-kicker">
+                <span>BIQUAD DSP / 10-BAND GRAPHIC &amp; PARAMETRIC</span>
+              </div>
+            )}
+            <h2 className="font-editorial" style={{ margin: studioMode ? '4px 0 0' : 0, fontSize: 28, fontWeight: 400 }}>
+              {studioMode ? 'Equalizer Rack' : 'Equalizer'}
             </h2>
           </div>
 
@@ -93,7 +106,15 @@ export function EqualizerRack({
               onClick={() => onChangeConfig({ ...config, enabled: !config.enabled })}
             >
               <Power size={13} />
-              <span>{config.enabled ? 'ACTIVE' : 'BYPASS'}</span>
+              <span>
+                {studioMode
+                  ? config.enabled
+                    ? 'ACTIVE'
+                    : 'BYPASS'
+                  : config.enabled
+                    ? 'ON'
+                    : 'OFF'}
+              </span>
             </button>
             <button type="button" className="win-btn" onClick={onClose} aria-label="Close equalizer">
               <X size={15} />
@@ -244,7 +265,7 @@ export function EqualizerRack({
               })
             }
           >
-            Zero Bands
+            {studioMode ? 'Zero Bands' : 'Reset'}
           </button>
         </div>
       </div>

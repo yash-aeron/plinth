@@ -1,31 +1,53 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BarChart2, Disc3, FolderPlus, Library, ListMusic, Pencil, Radio, Upload } from 'lucide-react';
+import {
+  BarChart2,
+  Check,
+  Disc3,
+  FolderPlus,
+  Heart,
+  Library,
+  ListMusic,
+  Pencil,
+  Plus,
+  Radio,
+  Upload,
+} from 'lucide-react';
 import { EditorialRail, type RailTab } from './components/EditorialRail';
 import { EqualizerRack } from './components/EqualizerRack';
 import { MiniPlayer } from './components/MiniPlayer';
+import { PersistentPlayerBar } from './components/PersistentPlayerBar';
 import { PrecisionFader } from './components/PrecisionFader';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { SleeveArtwork, type DisplayTrack } from './components/SleeveArtwork';
 import { TagEditorModal } from './components/TagEditorModal';
 import { Titlebar, type NavSection, type ThemeMode } from './components/Titlebar';
+import { ToastBanner } from './components/ToastBanner';
 import { TransportDeck } from './components/TransportDeck';
 import { VuMeter } from './components/VuMeter';
 import { WaveformScrubber } from './components/WaveformScrubber';
 import { MOCK_TRACKS, type MockTrack } from './data/mockCatalog';
+import { dbToPercent, loadPrefs, savePrefs } from './lib/preferences';
 import {
+  addTrackToPlaylist,
   createSmartPlaylist,
+  createStaticPlaylist,
   deleteEqPreset,
   deletePlaylist,
   enrichTrackMetadata,
   fetchAppStatus,
   fetchTrackLyricsOnline,
   getAlbums,
+  getAlbumTracks,
   getArtists,
+  getArtistTracks,
   getCoverDataUrl,
   getEqConfig,
   getFolderSummaries,
+  getLikedTrackIds,
   getPlaybackState,
   getPlaylistTracks,
   getQueue,
+  getRecentlyPlayed,
   getSleepTimer,
   getSystemMusicDir,
   getTrackLyrics,
@@ -45,6 +67,7 @@ import {
   onRemoteTrack,
   onScanProgress,
   onSleepTimerUpdate,
+  onStatsUpdated,
   onVuUpdate,
   onWaveformReady,
   onWindowFileDrop,
@@ -52,12 +75,16 @@ import {
   pickLyricsFile,
   pickMusicFolders,
   playTrack,
+  playTrackList,
   prevTrack,
   queueAdd,
+  queueClear,
   queuePlayNext,
   queueRemove,
   queueReorder,
   removeMusicFolder,
+  removeTrackFromPlaylist,
+  renamePlaylist,
   saveEqPreset,
   saveQueueAsPlaylist,
   scanLibrary,
@@ -69,7 +96,7 @@ import {
   setMiniPlayerWindow,
   setMuted as setNativeMuted,
   setPitchSemitones as setNativePitchSemitones,
-  setRepeatMode,
+  setRepeatMode as setNativeRepeatMode,
   setReplayGainMode as setNativeReplayGainMode,
   setShuffle as setNativeShuffle,
   setSleepTimer as setNativeSleepTimer,
@@ -77,6 +104,7 @@ import {
   setSpeedPitchMode as setNativeSpeedPitchMode,
   setVolumeDb as setNativeVolumeDb,
   togglePlay,
+  toggleTrackLiked,
   updateTrackTags,
   type AlbumSummary,
   type ArtistSummary,
@@ -87,8 +115,10 @@ import {
   type OnlineMetadataMatch,
   type PlaylistDetail,
   type RemoteTrackInfo,
+  type RepeatMode,
   type ReplayGainMode,
   type ScanProgressPayload,
+  type SleepTimerSpec,
   type SleepTimerStatus,
   type SmartPlaylistSpec,
   type SpeedPitchMode,
@@ -117,6 +147,16 @@ const DEFAULT_EQ_CONFIG: EqConfig = {
 const DEFAULT_EQ_PRESETS: EqPreset[] = [
   { name: 'Flat', preampDb: 0, bands: DEFAULT_EQ_CONFIG.bands, builtIn: true },
   {
+    name: 'Bass Boost',
+    preampDb: -2.0,
+    bands: [4.5, 4.0, 2.5, 1.0, 0, 0, 0.5, 1.0, 1.5, 1.0].map((gainDb, i) => ({
+      freqHz: DEFAULT_EQ_CONFIG.bands[i].freqHz,
+      gainDb,
+      q: 1.414,
+    })),
+    builtIn: true,
+  },
+  {
     name: 'Warm Tape',
     preampDb: -1.5,
     bands: [2.5, 2.0, 1.2, 0.5, 0, -0.5, -0.8, -1.2, -1.8, -2.5].map((gainDb, i) => ({
@@ -126,9 +166,82 @@ const DEFAULT_EQ_PRESETS: EqPreset[] = [
     })),
     builtIn: true,
   },
+  {
+    name: 'Studio Vocal',
+    preampDb: -1.0,
+    bands: [-2.0, -1.5, -0.5, 0.5, 1.5, 2.5, 3.0, 2.0, 0.5, -0.5].map((gainDb, i) => ({
+      freqHz: DEFAULT_EQ_CONFIG.bands[i].freqHz,
+      gainDb,
+      q: 1.414,
+    })),
+    builtIn: true,
+  },
+  {
+    name: 'Late Night',
+    preampDb: -2.0,
+    bands: [3.0, 2.5, 1.0, 0, -0.5, -0.5, 0, 1.0, 2.0, 1.5].map((gainDb, i) => ({
+      freqHz: DEFAULT_EQ_CONFIG.bands[i].freqHz,
+      gainDb,
+      q: 1.414,
+    })),
+    builtIn: true,
+  },
+  {
+    name: 'Acoustic Room',
+    preampDb: -1.0,
+    bands: [1.5, 1.0, 0, -0.8, 0.5, 1.0, 1.5, 1.2, 1.0, 0.8].map((gainDb, i) => ({
+      freqHz: DEFAULT_EQ_CONFIG.bands[i].freqHz,
+      gainDb,
+      q: 1.414,
+    })),
+    builtIn: true,
+  },
 ];
 
 const VARIANTS: MockTrack['sleeveVariant'][] = ['monolith', 'concentric', 'meridian', 'grid'];
+
+function buildMockAlbums(tracks: DisplayTrack[]): AlbumSummary[] {
+  const map = new Map<string, AlbumSummary>();
+  for (const t of tracks) {
+    const key = `${t.artist}::${t.album}`;
+    const existing = map.get(key);
+    if (existing) {
+      existing.trackCount += 1;
+      existing.totalDurationMs += t.durationSec * 1000;
+    } else {
+      map.set(key, {
+        id: key,
+        title: t.album,
+        artist: t.artist,
+        year: t.year,
+        trackCount: 1,
+        totalDurationMs: t.durationSec * 1000,
+        coverHash: t.coverHash ?? null,
+        sleeveTint: t.sleeveTint,
+      });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => a.title.localeCompare(b.title));
+}
+
+function buildMockArtists(tracks: DisplayTrack[]): ArtistSummary[] {
+  const map = new Map<string, { albums: Set<string>; tracks: number; ms: number }>();
+  for (const t of tracks) {
+    const cur = map.get(t.artist) ?? { albums: new Set<string>(), tracks: 0, ms: 0 };
+    cur.albums.add(t.album);
+    cur.tracks += 1;
+    cur.ms += t.durationSec * 1000;
+    map.set(t.artist, cur);
+  }
+  return Array.from(map.entries())
+    .map(([name, info]) => ({
+      name,
+      albumCount: info.albums.size,
+      trackCount: info.tracks,
+      totalDurationMs: info.ms,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
 
 function toDisplayTrack(t: TrackMeta, index: number, waveform?: number[]): DisplayTrack {
   return {
@@ -154,25 +267,51 @@ function toDisplayTrack(t: TrackMeta, index: number, waveform?: number[]): Displ
     waveform: waveform ?? DEFAULT_WAVEFORM,
     lyrics: [],
     coverHash: t.coverHash ?? null,
+    addedAtUnix: t.addedAtUnix,
   };
 }
 
 export function App() {
   const inTauri = isTauriRuntime();
-  const [theme, setTheme] = useState<ThemeMode>('paper');
+  const initialPrefsRef = useRef(loadPrefs());
+  const initialPrefs = initialPrefsRef.current;
+  const mockDisplayTracks = useMemo(
+    () => (inTauri ? [] : MOCK_TRACKS.map((t, idx) => ({ ...t, addedAtUnix: 1_700_000_000 + idx * 1000 }))),
+    [inTauri],
+  );
+
+  const [theme, setTheme] = useState<ThemeMode>(initialPrefs.theme);
+  const [studioMode, setStudioMode] = useState<boolean>(initialPrefs.studioMode);
   const [activeSection, setActiveSection] = useState<NavSection>('now-playing');
   const [miniMode, setMiniMode] = useState(false);
-  const [railTab, setRailTab] = useState<RailTab>('queue');
+  const [railTab, setRailTab] = useState<RailTab>(initialPrefs.railTab);
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [searchFocusSignal, setSearchFocusSignal] = useState(0);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 2400);
+  }, []);
 
   const [libraryTracks, setLibraryTracks] = useState<DisplayTrack[]>(() =>
-    inTauri ? [] : MOCK_TRACKS.map((t) => ({ ...t })),
+    inTauri ? [] : mockDisplayTracks,
   );
   const [filteredTracks, setFilteredTracks] = useState<DisplayTrack[]>(() =>
-    inTauri ? [] : MOCK_TRACKS.map((t) => ({ ...t })),
+    inTauri ? [] : mockDisplayTracks,
   );
-  const [albums, setAlbums] = useState<AlbumSummary[]>([]);
-  const [artists, setArtists] = useState<ArtistSummary[]>([]);
+  const [albums, setAlbums] = useState<AlbumSummary[]>(() =>
+    inTauri ? [] : buildMockAlbums(mockDisplayTracks),
+  );
+  const [artists, setArtists] = useState<ArtistSummary[]>(() =>
+    inTauri ? [] : buildMockArtists(mockDisplayTracks),
+  );
   const [folderSummaries, setFolderSummaries] = useState<FolderSummary[]>([]);
   const [watchedFolders, setWatchedFolders] = useState<string[]>([]);
   const [playlists, setPlaylists] = useState<PlaylistDetail[]>([]);
@@ -180,6 +319,19 @@ export function App() {
   const [folderTracks, setFolderTracks] = useState<DisplayTrack[]>([]);
   const [selectedPlaylist, setSelectedPlaylist] = useState<PlaylistDetail | null>(null);
   const [playlistTracks, setPlaylistTracks] = useState<DisplayTrack[]>([]);
+  const [likedIds, setLikedIds] = useState<Set<string>>(() =>
+    inTauri ? new Set() : new Set(initialPrefs.previewLikedIds),
+  );
+  const [recentlyPlayed, setRecentlyPlayed] = useState<DisplayTrack[]>([]);
+  const [npPlaylistOpen, setNpPlaylistOpen] = useState(false);
+  const [showTrackSpecs, setShowTrackSpecs] = useState(false);
+  const [activeSleepMinutes, setActiveSleepMinutes] = useState<number | null>(null);
+  const [browseRequest, setBrowseRequest] = useState<{
+    kind: 'album' | 'artist';
+    album?: string;
+    artist: string;
+    seq: number;
+  } | null>(null);
 
   const [scanning, setScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState<ScanProgressPayload | null>(null);
@@ -206,7 +358,7 @@ export function App() {
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
 
   const [queue, setQueue] = useState<DisplayTrack[]>(() =>
-    inTauri ? [] : MOCK_TRACKS.map((t) => ({ ...t })),
+    inTauri ? [] : mockDisplayTracks,
   );
   const [currentTrackId, setCurrentTrackId] = useState<string>(inTauri ? '' : MOCK_TRACKS[0].id);
   const [remoteTrack, setRemoteTrack] = useState<DisplayTrack | null>(null);
@@ -221,10 +373,10 @@ export function App() {
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [positionSec, setPositionSec] = useState(inTauri ? 0 : 42);
-  const [volumeDb, setVolumeDb] = useState(-6.0);
-  const [muted, setMuted] = useState(false);
-  const [shuffle, setShuffle] = useState(false);
-  const [repeatOne, setRepeatOne] = useState(false);
+  const [volumeDb, setVolumeDb] = useState(initialPrefs.volumeDb);
+  const [muted, setMuted] = useState(initialPrefs.muted);
+  const [shuffle, setShuffle] = useState(initialPrefs.shuffle);
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>(initialPrefs.repeatMode);
 
   const [abPoints, setAbPoints] = useState<{ a: number | null; b: number | null }>({
     a: null,
@@ -234,8 +386,8 @@ export function App() {
   const [speedPitchMode, setSpeedPitchMode] = useState<SpeedPitchMode>('varispeed');
   const [speed, setSpeed] = useState(1.0);
   const [pitchSemitones, setPitchSemitones] = useState(0);
-  const [replayGain, setReplayGain] = useState<ReplayGainMode>('track');
-  const [crossfadeMs, setCrossfadeMs] = useState(0);
+  const [replayGain, setReplayGain] = useState<ReplayGainMode>(initialPrefs.replayGain);
+  const [crossfadeMs, setCrossfadeMs] = useState(initialPrefs.crossfadeMs);
   const [eqConfig, setEqConfig] = useState<EqConfig>(DEFAULT_EQ_CONFIG);
   const [eqPresets, setEqPresets] = useState<EqPreset[]>(DEFAULT_EQ_PRESETS);
   const [activeEqPreset, setActiveEqPreset] = useState('Flat');
@@ -250,9 +402,25 @@ export function App() {
 
   const [vu, setVu] = useState({ left: -36, right: -36, leftPeak: -36, rightPeak: -36 });
 
+  // Persist user preferences on change.
+  useEffect(() => {
+    savePrefs({
+      theme,
+      studioMode,
+      volumeDb,
+      muted,
+      shuffle,
+      repeatMode,
+      crossfadeMs,
+      replayGain,
+      railTab,
+      ...(inTauri ? {} : { previewLikedIds: Array.from(likedIds) }),
+    });
+  }, [theme, studioMode, volumeDb, muted, shuffle, repeatMode, crossfadeMs, replayGain, railTab, likedIds, inTauri]);
+
   const refreshLibrary = useCallback(async () => {
     if (!inTauri) return;
-    const [trks, albs, arts, dirs, folders, pls, qs] = await Promise.all([
+    const [trks, albs, arts, dirs, folders, pls, qs, likes, recent] = await Promise.all([
       getTracks(),
       getAlbums(),
       getArtists(),
@@ -260,6 +428,8 @@ export function App() {
       listMusicFolders(),
       listPlaylists(),
       getQueue(),
+      getLikedTrackIds().catch(() => [] as string[]),
+      getRecentlyPlayed(50).catch(() => [] as TrackMeta[]),
     ]);
     const display = trks.map((t, idx) => toDisplayTrack(t, idx));
     setLibraryTracks(display);
@@ -269,10 +439,12 @@ export function App() {
     setFolderSummaries(dirs);
     setWatchedFolders(folders);
     setPlaylists(pls);
+    setLikedIds(new Set(likes));
+    setRecentlyPlayed(recent.map((t, idx) => toDisplayTrack(t, idx)));
     const qDisplay = qs.tracks.map((t, idx) => toDisplayTrack(t, idx));
     setQueue(qDisplay);
     setShuffle(qs.shuffle);
-    setRepeatOne(qs.repeatMode === 'one');
+    setRepeatMode(qs.repeatMode);
     setCurrentTrackId((prev) => {
       if (prev) return prev;
       if (qs.tracks.length > 0) {
@@ -293,6 +465,19 @@ export function App() {
     });
     if (!inTauri) return;
 
+    const p = initialPrefsRef.current;
+    // Apply persisted preferences to native engine before subscribing.
+    void Promise.all([
+      setNativeVolumeDb(p.volumeDb),
+      setNativeMuted(p.muted),
+      setNativeShuffle(p.shuffle),
+      setNativeRepeatMode(p.repeatMode),
+      setNativeCrossfadeMs(p.crossfadeMs),
+      setNativeReplayGainMode(p.replayGain),
+    ]).catch(() => {
+      // Ignore startup sync errors.
+    });
+
     void refreshLibrary();
     void getEqConfig().then(setEqConfig);
     void listEqPresets().then(setEqPresets);
@@ -300,13 +485,9 @@ export function App() {
     void getPlaybackState().then((snap) => {
       setIsPlaying(snap.status === 'playing');
       setPositionSec(snap.positionMs / 1000);
-      setVolumeDb(snap.volumeDb);
-      setMuted(snap.muted);
       setSpeed(snap.speed);
       setPitchSemitones(snap.pitchSemitones);
       setSpeedPitchMode(snap.speedPitchMode);
-      setReplayGain(snap.replayGain);
-      setCrossfadeMs(snap.crossfadeMs);
       if (snap.trackId) setCurrentTrackId(snap.trackId);
     });
 
@@ -334,7 +515,7 @@ export function App() {
       onQueueUpdate((qs) => {
         setQueue(qs.tracks.map((t, idx) => toDisplayTrack(t, idx)));
         setShuffle(qs.shuffle);
-        setRepeatOne(qs.repeatMode === 'one');
+        setRepeatMode(qs.repeatMode);
         if (qs.currentIndex !== undefined && qs.currentIndex !== null) {
           const cur = qs.tracks[qs.currentIndex];
           if (cur) setCurrentTrackId(cur.id);
@@ -345,7 +526,15 @@ export function App() {
       }),
       onScanProgress(setScanProgress),
       onImportStatus(setImportStatus),
-      onSleepTimerUpdate(setSleepTimerStatus),
+      onSleepTimerUpdate((status) => {
+        setSleepTimerStatus(status);
+        if (status.mode !== 'minutes') setActiveSleepMinutes(null);
+      }),
+      onStatsUpdated(() => {
+        void getRecentlyPlayed(50)
+          .then((rows) => setRecentlyPlayed(rows.map((t, idx) => toDisplayTrack(t, idx))))
+          .catch(() => {});
+      }),
       onRemoteTrack((info: RemoteTrackInfo) => {
         setRemoteTrack({
           id: `remote::${info.id}`,
@@ -426,6 +615,12 @@ export function App() {
       setLyricsLoadedForId(activeTrackId);
     }
   }, [inTauri, activeTrackId]);
+
+  // Reset specs disclosure when active track changes.
+  useEffect(() => {
+    setShowTrackSpecs(false);
+    setNpPlaylistOpen(false);
+  }, [activeTrackId]);
 
   // Fetch waveform, cover art, and .lrc/embedded lyrics when active track changes.
   useEffect(() => {
@@ -595,9 +790,179 @@ export function App() {
       } else {
         setPositionSec(0);
         setIsPlaying(true);
+        const found = libraryTracks.find((t) => t.id === trackId);
+        if (found) {
+          setRecentlyPlayed((prev) => [found, ...prev.filter((t) => t.id !== found.id)].slice(0, 50));
+        }
+      }
+    },
+    [inTauri, libraryTracks],
+  );
+
+  const handlePlayList = useCallback(
+    (list: DisplayTrack[], startIndex = 0, startShuffled = false) => {
+      if (list.length === 0) return;
+      const idx = startShuffled
+        ? Math.floor(Math.random() * list.length)
+        : Math.max(0, Math.min(list.length - 1, startIndex));
+      const chosen = list[idx];
+      setCurrentTrackId(chosen.id);
+      setAbPoints({ a: null, b: null });
+      if (startShuffled) setShuffle(true);
+      if (inTauri) {
+        void playTrackList(
+          list.map((t) => t.id),
+          startShuffled ? null : idx,
+          startShuffled ? true : null,
+        );
+      } else {
+        setQueue(list);
+        setPositionSec(0);
+        setIsPlaying(true);
+        setRecentlyPlayed((prev) => [chosen, ...prev.filter((t) => t.id !== chosen.id)].slice(0, 50));
       }
     },
     [inTauri],
+  );
+
+  const handleToggleLike = useCallback(
+    (trackId: string) => {
+      if (!trackId || trackId.startsWith('remote::')) return;
+      if (inTauri) {
+        void toggleTrackLiked(trackId).then((liked) => {
+          setLikedIds((prev) => {
+            const next = new Set(prev);
+            if (liked) next.add(trackId);
+            else next.delete(trackId);
+            return next;
+          });
+          showToast(liked ? 'Added to Liked Songs' : 'Removed from Liked Songs');
+        });
+      } else {
+        setLikedIds((prev) => {
+          const next = new Set(prev);
+          const willLike = !next.has(trackId);
+          if (willLike) next.add(trackId);
+          else next.delete(trackId);
+          showToast(willLike ? 'Added to Liked Songs' : 'Removed from Liked Songs');
+          return next;
+        });
+      }
+    },
+    [inTauri, showToast],
+  );
+
+  const handleClearQueue = useCallback(() => {
+    if (inTauri) {
+      void queueClear();
+    } else {
+      setQueue((prev) => {
+        const cur = prev.find((t) => t.id === currentTrackId);
+        return cur ? [cur] : [];
+      });
+    }
+    showToast('Upcoming queue cleared');
+  }, [inTauri, currentTrackId, showToast]);
+
+  const handleCycleRepeat = useCallback(() => {
+    const next: RepeatMode =
+      repeatMode === 'off' ? 'all' : repeatMode === 'all' ? 'one' : 'off';
+    setRepeatMode(next);
+    if (inTauri) void setNativeRepeatMode(next);
+    showToast(
+      next === 'off' ? 'Repeat off' : next === 'all' ? 'Repeating all' : 'Repeating current song',
+    );
+  }, [repeatMode, inTauri, showToast]);
+
+  const handleVolumeChange = useCallback(
+    (v: number) => {
+      const clamped = Math.max(-48, Math.min(0, Number(v.toFixed(1))));
+      if (muted) {
+        setMuted(false);
+        if (inTauri) void setNativeMuted(false);
+      }
+      setVolumeDb(clamped);
+      if (inTauri) void setNativeVolumeDb(clamped);
+    },
+    [muted, inTauri],
+  );
+
+  const handleToggleMute = useCallback(() => {
+    setMuted((prev) => {
+      const next = !prev;
+      if (inTauri) void setNativeMuted(next);
+      return next;
+    });
+  }, [inTauri]);
+
+  const handleCreateStaticPlaylist = useCallback(
+    async (name: string, trackIds: string[] = []): Promise<PlaylistDetail | null> => {
+      const clean = name.trim();
+      if (!clean) return null;
+      if (inTauri) {
+        const created = await createStaticPlaylist(clean, trackIds);
+        await refreshLibrary();
+        showToast(`Created playlist "${created.name}"`);
+        return created;
+      }
+      const mockPl: PlaylistDetail = {
+        id: `pl-${Date.now()}`,
+        name: clean,
+        isSmart: false,
+        rules: null,
+        trackCount: trackIds.length,
+        updatedAtUnix: Math.floor(Date.now() / 1000),
+      };
+      setPlaylists((prev) => [mockPl, ...prev]);
+      showToast(`Created playlist "${clean}"`);
+      return mockPl;
+    },
+    [inTauri, refreshLibrary, showToast],
+  );
+
+  const handleAddTrackToPlaylist = useCallback(
+    async (playlistId: string, playlistName: string, trackId: string) => {
+      if (inTauri) {
+        await addTrackToPlaylist(playlistId, trackId);
+        await refreshLibrary();
+      }
+      showToast(`Added to "${playlistName}"`);
+    },
+    [inTauri, refreshLibrary, showToast],
+  );
+
+  const handleOpenAlbumInLibrary = useCallback((album: string, artist: string) => {
+    setActiveSection('library');
+    setBrowseRequest({ kind: 'album', album, artist, seq: Date.now() });
+  }, []);
+
+  const handleOpenArtistInLibrary = useCallback((artist: string) => {
+    setActiveSection('library');
+    setBrowseRequest({ kind: 'artist', artist, seq: Date.now() });
+  }, []);
+
+  const handleSleepTimerChange = useCallback(
+    (spec: SleepTimerSpec) => {
+      if (spec.mode === 'minutes') {
+        setActiveSleepMinutes(spec.minutes);
+        showToast(`Sleep timer set for ${spec.minutes}m`);
+      } else if (spec.mode === 'end_of_track') {
+        setActiveSleepMinutes(null);
+        showToast('Will pause after this song');
+      } else {
+        setActiveSleepMinutes(null);
+        showToast('Sleep timer off');
+      }
+      if (inTauri) {
+        void setNativeSleepTimer(spec).then(setSleepTimerStatus);
+      } else {
+        setSleepTimerStatus({
+          mode: spec.mode,
+          remainingSec: spec.mode === 'minutes' ? spec.minutes * 60 : null,
+        });
+      }
+    },
+    [inTauri, showToast],
   );
 
   const handleTogglePlay = useCallback(() => {
@@ -665,8 +1030,12 @@ export function App() {
             setSleepTimerStatus({ mode: 'off', remainingSec: null });
             return 0;
           }
-          if (repeatOne) return 0;
+          if (repeatMode === 'one') return 0;
           const idx = queue.findIndex((t) => t.id === currentTrack.id);
+          if (idx === queue.length - 1 && repeatMode === 'off') {
+            setIsPlaying(false);
+            return 0;
+          }
           setCurrentTrackId(queue[(idx + 1) % queue.length].id);
           setAbPoints({ a: null, b: null });
           return 0;
@@ -703,7 +1072,7 @@ export function App() {
     speed,
     abPoints,
     currentTrack,
-    repeatOne,
+    repeatMode,
     queue,
     positionSec,
     muted,
@@ -715,25 +1084,42 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'f')) {
+        e.preventDefault();
+        setActiveSection('library');
+        setSearchFocusSignal((n) => n + 1);
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        setShortcutsOpen(false);
+        setNpPlaylistOpen(false);
+        return;
+      }
+
+      if (inInput) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
         handleTogglePlay();
+      } else if (e.shiftKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleNext();
+      } else if (e.shiftKey && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handlePrev();
       } else if (e.key === 'ArrowRight' && currentTrack) {
         handleSeek(Math.min(currentTrack.durationSec, positionSec + 5));
       } else if (e.key === 'ArrowLeft') {
         handleSeek(Math.max(0, positionSec - 5));
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        const nextVol = Math.min(0, Number((volumeDb + 1.5).toFixed(1)));
-        setVolumeDb(nextVol);
-        if (inTauri) void setNativeVolumeDb(nextVol);
+        handleVolumeChange(volumeDb + 1.5);
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
-        const nextVol = Math.max(-48, Number((volumeDb - 1.5).toFixed(1)));
-        setVolumeDb(nextVol);
-        if (inTauri) void setNativeVolumeDb(nextVol);
+        handleVolumeChange(volumeDb - 1.5);
       } else if (e.key === 'n' || e.key === 'N') {
         handleNext();
       } else if (e.key === 'p' || e.key === 'P') {
@@ -741,24 +1127,40 @@ export function App() {
       } else if (e.key === 't' || e.key === 'T') {
         setTheme((prev) => (prev === 'paper' ? 'espresso' : 'paper'));
       } else if (e.key === 'm' || e.key === 'M') {
-        setMuted((prev) => {
-          const next = !prev;
-          if (inTauri) void setNativeMuted(next);
-          return next;
-        });
+        handleToggleMute();
+      } else if (e.key === 'l' || e.key === 'L') {
+        if (activeTrackId) handleToggleLike(activeTrackId);
+      } else if (e.key === '/') {
+        e.preventDefault();
+        setActiveSection('library');
+        setSearchFocusSignal((n) => n + 1);
+      } else if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+      } else if (e.key === '1') {
+        setActiveSection('now-playing');
+      } else if (e.key === '2') {
+        setActiveSection('library');
+      } else if (e.key === '3') {
+        setActiveSection('stats');
+      } else if (e.key === '4') {
+        setActiveSection('sync');
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    inTauri,
     currentTrack,
+    activeTrackId,
     positionSec,
     volumeDb,
     handleTogglePlay,
     handleSeek,
     handleNext,
     handlePrev,
+    handleVolumeChange,
+    handleToggleMute,
+    handleToggleLike,
   ]);
 
   const handleImportPaths = useCallback(
@@ -1015,6 +1417,21 @@ export function App() {
   const loopRange: [number, number] | null =
     abPoints.a !== null && abPoints.b !== null ? [abPoints.a, abPoints.b] : null;
   const activeCoverUrl = currentTrack?.coverHash ? coverUrls[currentTrack.coverHash] : null;
+  const activeIsLiked = Boolean(currentTrack && likedIds.has(currentTrack.id));
+  const staticPlaylists = useMemo(
+    () => playlists.filter((p) => !p.isSmart),
+    [playlists],
+  );
+  const npQualityLabel = currentTrack
+    ? currentTrack.lossless
+      ? `${currentTrack.codec} · Lossless`
+      : `${currentTrack.codec} · ${currentTrack.bitrateKbps} kbps`
+    : '';
+  const waveformStatusLabel = studioMode
+    ? crossfadeMs > 0
+      ? `CROSSFADE ${(crossfadeMs / 1000).toFixed(0)}s · RG ${replayGain.toUpperCase()}`
+      : `GAPLESS · RG ${replayGain.toUpperCase()}`
+    : undefined;
 
   return (
     <div className="app-shell">
@@ -1023,6 +1440,15 @@ export function App() {
         onSelectSection={setActiveSection}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'paper' ? 'espresso' : 'paper'))}
+        studioMode={studioMode}
+        onToggleStudioMode={() => {
+          setStudioMode((s) => {
+            const next = !s;
+            showToast(next ? 'Studio Mode on' : 'Simple Mode on');
+            return next;
+          });
+        }}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         isPlaying={isPlaying}
         miniMode={miniMode}
         onToggleMiniMode={handleToggleMiniMode}
@@ -1046,11 +1472,13 @@ export function App() {
               (!currentTrack ? (
                 <section className="editorial-page" style={{ justifyContent: 'center', maxWidth: 680 }}>
                   <div className="track-kicker">
-                    <span>PLINTH / LOCAL HI-FI ARCHIVE</span>
+                    <span>{studioMode ? 'PLINTH / LOCAL HI-FI ARCHIVE' : 'WELCOME TO PLINTH'}</span>
                   </div>
-                  <h1 className="page-title">Your listening deck is ready.</h1>
+                  <h1 className="page-title">
+                    {studioMode ? 'Your listening deck is ready.' : 'Add your music to start listening.'}
+                  </h1>
                   <p className="font-editorial" style={{ fontSize: 20, color: 'var(--text-secondary)', margin: 0 }}>
-                    Add a local music folder containing FLAC, WAV, ALAC, MP3, M4A, OGG, or Opus files to index tags, cover art, and waveforms.
+                    Pick songs or a folder from your device — FLAC, MP3, M4A, WAV, OGG, and more work right away with album art and lyrics.
                   </p>
                   <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                     <button type="button" className="mech-btn is-primary" onClick={() => void handleImportFiles()}>
@@ -1083,7 +1511,11 @@ export function App() {
                 <div className="now-playing-stage">
                   <div className="stage-primary">
                     <div className="stage-header-meta">
-                      <span>{currentTrack.catalogNo}</span>
+                      <span>
+                        {studioMode
+                          ? currentTrack.catalogNo
+                          : `${currentTrack.album}${currentTrack.year ? ` · ${currentTrack.year}` : ''}`}
+                      </span>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                         {inTauri && (
                           <button
@@ -1092,7 +1524,7 @@ export function App() {
                             onClick={() => setEditingTrack(currentTrack)}
                           >
                             <Pencil size={10} />
-                            <span>Edit Tags</span>
+                            <span>{studioMode ? 'Edit Tags' : 'Edit Info'}</span>
                           </button>
                         )}
                         <span>
@@ -1111,7 +1543,7 @@ export function App() {
                           onClick={() => setMobileRailOpen(true)}
                         >
                           <ListMusic size={11} />
-                          <span>Queue &amp; DSP</span>
+                          <span>{studioMode ? 'Queue & DSP' : 'Queue & Sound'}</span>
                         </button>
                       </div>
                     </div>
@@ -1120,13 +1552,22 @@ export function App() {
                       <SleeveArtwork
                         track={currentTrack}
                         coverDataUrl={activeCoverUrl}
+                        showStamp={studioMode}
                         onSwipeNext={handleNext}
                         onSwipePrev={handlePrev}
                       />
 
                       <div className="track-dossier">
                         <div className="track-kicker">
-                          <span>{isPlaying ? 'SIGNAL ACTIVE' : 'DECK STANDBY'}</span>
+                          <span>
+                            {studioMode
+                              ? isPlaying
+                                ? 'SIGNAL ACTIVE'
+                                : 'DECK STANDBY'
+                              : isPlaying
+                                ? 'PLAYING'
+                                : 'PAUSED'}
+                          </span>
                           <span>·</span>
                           <span>{currentTrack.genre}</span>
                         </div>
@@ -1134,37 +1575,146 @@ export function App() {
                         <div>
                           <h1 className="track-title">{currentTrack.title}</h1>
                           <p className="track-subtitle">
-                            {currentTrack.artist} — {currentTrack.album}
+                            <button
+                              type="button"
+                              className="inline-link-btn"
+                              onClick={() => handleOpenArtistInLibrary(currentTrack.artist)}
+                              title={`View ${currentTrack.artist} in Library`}
+                            >
+                              {currentTrack.artist}
+                            </button>
+                            {' — '}
+                            <button
+                              type="button"
+                              className="inline-link-btn"
+                              onClick={() =>
+                                handleOpenAlbumInLibrary(currentTrack.album, currentTrack.artist)
+                              }
+                              title={`View ${currentTrack.album} in Library`}
+                            >
+                              {currentTrack.album}
+                            </button>
                             {currentTrack.year ? ` (${currentTrack.year})` : ''}
                           </p>
                         </div>
 
-                        <div className="tech-spec-grid">
-                          <div className="tech-spec-cell">
-                            <span className="tech-spec-label">Codec</span>
-                            <span className="tech-spec-value">
-                              {currentTrack.codec}{' '}
-                              {currentTrack.lossless ? 'LOSSLESS' : 'LOSSY'}
-                            </span>
-                          </div>
-                          <div className="tech-spec-cell">
-                            <span className="tech-spec-label">Resolution</span>
-                            <span className="tech-spec-value">
-                              {(currentTrack.sampleRateHz / 1000).toFixed(1)} kHz
-                              {currentTrack.bitDepth ? ` / ${currentTrack.bitDepth}-bit` : ''}
-                            </span>
-                          </div>
-                          <div className="tech-spec-cell">
-                            <span className="tech-spec-label">Bitrate</span>
-                            <span className="tech-spec-value">{currentTrack.bitrateKbps} kbps</span>
-                          </div>
-                          <div className="tech-spec-cell">
-                            <span className="tech-spec-label">Tempo / Gain</span>
-                            <span className="tech-spec-value">
-                              {currentTrack.bpm ?? '—'} BPM · {currentTrack.replayGainDb.toFixed(1)} dB
-                            </span>
-                          </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          {!currentTrack.id.startsWith('remote::') && (
+                            <>
+                              <button
+                                type="button"
+                                className={`hardware-pill ${activeIsLiked ? 'is-liked' : ''}`}
+                                onClick={() => handleToggleLike(currentTrack.id)}
+                                aria-pressed={activeIsLiked}
+                                title={activeIsLiked ? 'Remove from Liked (L)' : 'Save to Liked (L)'}
+                              >
+                                <Heart size={11} fill={activeIsLiked ? 'currentColor' : 'none'} />
+                                <span>{activeIsLiked ? 'Liked' : 'Like'}</span>
+                              </button>
+
+                              <div className="popover-anchor">
+                                <button
+                                  type="button"
+                                  className="hardware-pill"
+                                  onClick={() => setNpPlaylistOpen((v) => !v)}
+                                >
+                                  <Plus size={11} />
+                                  <span>Playlist</span>
+                                </button>
+                                {npPlaylistOpen && (
+                                  <div className="popover-menu" style={{ left: 0, right: 'auto' }}>
+                                    {staticPlaylists.length === 0 ? (
+                                      <div
+                                        className="font-mono"
+                                        style={{ padding: '6px 10px', fontSize: 10, color: 'var(--text-tertiary)' }}
+                                      >
+                                        No custom playlists yet.
+                                      </div>
+                                    ) : (
+                                      staticPlaylists.map((pl) => (
+                                        <button
+                                          key={pl.id}
+                                          type="button"
+                                          className="popover-item"
+                                          onClick={() => {
+                                            void handleAddTrackToPlaylist(
+                                              pl.id,
+                                              pl.name,
+                                              currentTrack.id,
+                                            );
+                                            setNpPlaylistOpen(false);
+                                          }}
+                                        >
+                                          <span className="popover-item-left">{pl.name}</span>
+                                          <span
+                                            className="font-mono"
+                                            style={{ fontSize: 10, color: 'var(--text-tertiary)' }}
+                                          >
+                                            {pl.trackCount}
+                                          </span>
+                                        </button>
+                                      ))
+                                    )}
+                                    <div className="popover-sep" />
+                                    <button
+                                      type="button"
+                                      className="popover-item"
+                                      onClick={() => {
+                                        setNpPlaylistOpen(false);
+                                        setActiveSection('library');
+                                      }}
+                                    >
+                                      <span className="popover-item-left">
+                                        <Check size={11} />
+                                        <span>Manage Playlists in Library</span>
+                                      </span>
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </>
+                          )}
+
+                          {!studioMode && (
+                            <button
+                              type="button"
+                              className={`hardware-pill ${showTrackSpecs ? 'is-active' : ''}`}
+                              onClick={() => setShowTrackSpecs((v) => !v)}
+                              title="Show or hide technical audio details"
+                            >
+                              <span>{npQualityLabel}</span>
+                            </button>
+                          )}
                         </div>
+
+                        {(studioMode || showTrackSpecs) && (
+                          <div className="tech-spec-grid">
+                            <div className="tech-spec-cell">
+                              <span className="tech-spec-label">Codec</span>
+                              <span className="tech-spec-value">
+                                {currentTrack.codec}{' '}
+                                {currentTrack.lossless ? 'LOSSLESS' : 'LOSSY'}
+                              </span>
+                            </div>
+                            <div className="tech-spec-cell">
+                              <span className="tech-spec-label">Resolution</span>
+                              <span className="tech-spec-value">
+                                {(currentTrack.sampleRateHz / 1000).toFixed(1)} kHz
+                                {currentTrack.bitDepth ? ` / ${currentTrack.bitDepth}-bit` : ''}
+                              </span>
+                            </div>
+                            <div className="tech-spec-cell">
+                              <span className="tech-spec-label">Bitrate</span>
+                              <span className="tech-spec-value">{currentTrack.bitrateKbps} kbps</span>
+                            </div>
+                            <div className="tech-spec-cell">
+                              <span className="tech-spec-label">Tempo / Gain</span>
+                              <span className="tech-spec-value">
+                                {currentTrack.bpm ?? '—'} BPM · {currentTrack.replayGainDb.toFixed(1)} dB
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -1175,14 +1725,16 @@ export function App() {
                         durationSec={currentTrack.durationSec}
                         onSeek={handleSeek}
                         loopRange={loopRange}
+                        statusLabel={waveformStatusLabel}
                       />
 
-                      <div className="console-controls-row">
+                      <div className={`console-controls-row ${studioMode ? '' : 'is-simple'}`}>
                         <TransportDeck
                           isPlaying={isPlaying}
                           shuffle={shuffle}
-                          repeatOne={repeatOne}
+                          repeatMode={repeatMode}
                           abState={abState}
+                          showAbLoop={studioMode}
                           onTogglePlay={handleTogglePlay}
                           onPrev={handlePrev}
                           onNext={handleNext}
@@ -1190,44 +1742,34 @@ export function App() {
                             const next = !shuffle;
                             setShuffle(next);
                             if (inTauri) void setNativeShuffle(next);
+                            showToast(next ? 'Shuffle on' : 'Shuffle off');
                           }}
-                          onToggleRepeat={() => {
-                            const next = !repeatOne;
-                            setRepeatOne(next);
-                            if (inTauri) void setRepeatMode(next ? 'one' : 'off');
-                          }}
+                          onToggleRepeat={handleCycleRepeat}
                           onCycleAbLoop={handleCycleAbLoop}
                         />
 
-                        <VuMeter
-                          leftDb={vu.left}
-                          rightDb={vu.right}
-                          leftPeakDb={vu.leftPeak}
-                          rightPeakDb={vu.rightPeak}
-                        />
+                        {studioMode && (
+                          <VuMeter
+                            leftDb={vu.left}
+                            rightDb={vu.right}
+                            leftPeakDb={vu.leftPeak}
+                            rightPeakDb={vu.rightPeak}
+                          />
+                        )}
 
                         <PrecisionFader
-                          label="Output Gain"
+                          label={studioMode ? 'Output Gain' : 'Volume'}
                           value={volumeDb}
                           min={-48}
                           max={0}
                           step={0.5}
-                          unit=" dB"
-                          ticks={['-48', '-24', '-12', '-6', '0 dB']}
+                          defaultValue={-6}
+                          unit={studioMode ? ' dB' : undefined}
+                          ticks={studioMode ? ['-48', '-24', '-12', '-6', '0 dB'] : undefined}
+                          formatValue={studioMode ? undefined : (v) => `${dbToPercent(v)}%`}
                           muted={muted}
-                          onToggleMute={() => {
-                            const next = !muted;
-                            setMuted(next);
-                            if (inTauri) void setNativeMuted(next);
-                          }}
-                          onChange={(v) => {
-                            if (muted) {
-                              setMuted(false);
-                              if (inTauri) void setNativeMuted(false);
-                            }
-                            setVolumeDb(v);
-                            if (inTauri) void setNativeVolumeDb(v);
-                          }}
+                          onToggleMute={handleToggleMute}
+                          onChange={handleVolumeChange}
                         />
                       </div>
                     </div>
@@ -1235,6 +1777,7 @@ export function App() {
 
                   <EditorialRail
                     openMobile={mobileRailOpen}
+                    studioMode={studioMode}
                     onCloseMobile={() => setMobileRailOpen(false)}
                     activeTab={railTab}
                     onChangeTab={setRailTab}
@@ -1250,10 +1793,13 @@ export function App() {
                     onSelectTrack={(id) => selectTrack(id, false)}
                     onMoveQueueItem={handleMoveQueueItem}
                     onRemoveQueueItem={handleRemoveQueueItem}
+                    onClearQueue={handleClearQueue}
                     onSaveQueuePlaylist={async (name) => {
-                      if (!inTauri) return;
-                      await saveQueueAsPlaylist(name);
-                      await refreshLibrary();
+                      if (inTauri) {
+                        await saveQueueAsPlaylist(name);
+                        await refreshLibrary();
+                      }
+                      showToast(`Saved queue as "${name}"`);
                     }}
                     onSeek={handleSeek}
                     speedPitchMode={speedPitchMode}
@@ -1287,16 +1833,8 @@ export function App() {
                     onSelectEqPreset={handleSelectEqPreset}
                     onOpenEqRack={() => setEqRackOpen(true)}
                     sleepTimerStatus={sleepTimerStatus}
-                    onChangeSleepTimer={(spec) => {
-                      if (inTauri) {
-                        void setNativeSleepTimer(spec).then(setSleepTimerStatus);
-                      } else {
-                        setSleepTimerStatus({
-                          mode: spec.mode,
-                          remainingSec: spec.mode === 'minutes' ? spec.minutes * 60 : null,
-                        });
-                      }
-                    }}
+                    activeSleepMinutes={activeSleepMinutes}
+                    onChangeSleepTimer={handleSleepTimerChange}
                   />
                 </div>
               ))}
@@ -1304,12 +1842,17 @@ export function App() {
             {activeSection === 'library' && (
               <LibraryView
                 isTauri={inTauri}
+                studioMode={studioMode}
                 tracks={filteredTracks}
+                allTracks={libraryTracks}
+                likedIds={likedIds}
+                recentlyPlayed={recentlyPlayed}
                 albums={albums}
                 artists={artists}
                 folderSummaries={folderSummaries}
                 watchedFolders={watchedFolders}
                 playlists={playlists}
+                coverUrls={coverUrls}
                 selectedFolder={selectedFolder}
                 folderTracks={folderTracks}
                 selectedPlaylist={selectedPlaylist}
@@ -1322,16 +1865,43 @@ export function App() {
                 autoEnrich={autoEnrich}
                 enrichingTrackId={enrichingTrackId}
                 currentTrackId={currentTrack?.id ?? ''}
+                searchFocusSignal={searchFocusSignal}
+                browseRequest={browseRequest}
+                onDismissNotice={() => setImportNotice(null)}
                 onSearch={handleSearch}
-                onPlayTrack={(id) => {
-                  selectTrack(id, true);
-                  setActiveSection('now-playing');
-                }}
+                onPlayList={handlePlayList}
+                onOpenNowPlaying={() => setActiveSection('now-playing')}
+                onToggleLike={handleToggleLike}
                 onQueuePlayNext={(id) => {
                   if (inTauri) void queuePlayNext(id);
+                  else {
+                    const found = libraryTracks.find((t) => t.id === id);
+                    if (found) {
+                      setQueue((prev) => {
+                        const idx = prev.findIndex((t) => t.id === currentTrackId);
+                        const copy = [...prev];
+                        copy.splice(idx >= 0 ? idx + 1 : copy.length, 0, found);
+                        return copy;
+                      });
+                    }
+                  }
+                  showToast('Playing next');
                 }}
                 onQueueAdd={(id) => {
                   if (inTauri) void queueAdd(id);
+                  else {
+                    const found = libraryTracks.find((t) => t.id === id);
+                    if (found) setQueue((prev) => [...prev, found]);
+                  }
+                  showToast('Added to queue');
+                }}
+                onQueueList={(list) => {
+                  if (inTauri) {
+                    for (const t of list) void queueAdd(t.id);
+                  } else {
+                    setQueue((prev) => [...prev, ...list]);
+                  }
+                  showToast(`Added ${list.length} songs to queue`);
                 }}
                 onEditTrackTags={(track) => setEditingTrack(track)}
                 onAutoEnrichTrack={(id) => void handleEnrichTrack(id)}
@@ -1350,24 +1920,88 @@ export function App() {
                 }
                 onOpenFolder={(f) => void handleOpenFolder(f)}
                 onOpenPlaylist={(pl) => void handleOpenPlaylist(pl)}
+                onLoadAlbumTracks={async (album, artist) => {
+                  if (inTauri) {
+                    const rows = await getAlbumTracks(album, artist);
+                    return rows.map((t, idx) => toDisplayTrack(t, idx));
+                  }
+                  return libraryTracks.filter(
+                    (t) =>
+                      t.album.toLowerCase() === album.toLowerCase() &&
+                      t.artist.toLowerCase() === artist.toLowerCase(),
+                  );
+                }}
+                onLoadArtistTracks={async (artist) => {
+                  if (inTauri) {
+                    const rows = await getArtistTracks(artist);
+                    return rows.map((t, idx) => toDisplayTrack(t, idx));
+                  }
+                  return libraryTracks.filter(
+                    (t) => t.artist.toLowerCase() === artist.toLowerCase(),
+                  );
+                }}
+                onEnsureCover={(hash) => {
+                  if (!inTauri || coverUrlsRef.current[hash]) return;
+                  void getCoverDataUrl(hash).then((url) => {
+                    if (url) setCoverUrls((prev) => ({ ...prev, [hash]: url }));
+                  });
+                }}
+                onCreateStaticPlaylist={handleCreateStaticPlaylist}
                 onCreateSmartPlaylist={async (name: string, spec: SmartPlaylistSpec) => {
                   if (!inTauri) return;
                   await createSmartPlaylist(name, spec);
                   await refreshLibrary();
+                  showToast(`Created "${name}"`);
                 }}
                 onDeletePlaylist={async (id: string) => {
-                  if (!inTauri) return;
+                  if (!inTauri) {
+                    setPlaylists((prev) => prev.filter((p) => p.id !== id));
+                    showToast('Playlist deleted');
+                    return;
+                  }
                   await deletePlaylist(id);
                   await refreshLibrary();
+                  showToast('Playlist deleted');
+                }}
+                onRenamePlaylist={async (id: string, name: string) => {
+                  if (inTauri) {
+                    await renamePlaylist(id, name);
+                    await refreshLibrary();
+                    setSelectedPlaylist((prev) => (prev && prev.id === id ? { ...prev, name } : prev));
+                  } else {
+                    setPlaylists((prev) => prev.map((p) => (p.id === id ? { ...p, name } : p)));
+                    setSelectedPlaylist((prev) => (prev && prev.id === id ? { ...prev, name } : prev));
+                  }
+                  showToast(`Renamed to "${name}"`);
+                }}
+                onAddTrackToPlaylist={handleAddTrackToPlaylist}
+                onRemoveTrackFromPlaylist={async (playlistId: string, trackId: string) => {
+                  if (inTauri) {
+                    await removeTrackFromPlaylist(playlistId, trackId);
+                    await refreshLibrary();
+                    const rows = await getPlaylistTracks(playlistId);
+                    setPlaylistTracks(rows.map((t, idx) => toDisplayTrack(t, idx)));
+                  }
+                  showToast('Removed from playlist');
                 }}
               />
             )}
 
-            {activeSection === 'stats' && <StatsView isTauri={inTauri} />}
+            {activeSection === 'stats' && (
+              <StatsView
+                isTauri={inTauri}
+                studioMode={studioMode}
+                onPlayTrack={(id) => {
+                  selectTrack(id, false);
+                  showToast('Playing song');
+                }}
+              />
+            )}
 
             {activeSection === 'sync' && (
               <SyncView
                 isTauri={inTauri}
+                studioMode={studioMode}
                 targetOs={targetOs}
                 onTrackMirrored={() => void refreshLibrary()}
                 onStreamStarted={() => setActiveSection('now-playing')}
@@ -1375,13 +2009,34 @@ export function App() {
             )}
           </main>
 
+          {activeSection !== 'now-playing' && currentTrack && (
+            <PersistentPlayerBar
+              track={currentTrack}
+              coverDataUrl={activeCoverUrl}
+              isPlaying={isPlaying}
+              isLiked={activeIsLiked}
+              positionSec={positionSec}
+              volumeDb={volumeDb}
+              muted={muted}
+              studioMode={studioMode}
+              onTogglePlay={handleTogglePlay}
+              onPrev={handlePrev}
+              onNext={handleNext}
+              onSeek={handleSeek}
+              onToggleLike={() => handleToggleLike(currentTrack.id)}
+              onToggleMute={handleToggleMute}
+              onChangeVolumeDb={handleVolumeChange}
+              onOpenNowPlaying={() => setActiveSection('now-playing')}
+            />
+          )}
+
           <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
             {(
               [
                 ['now-playing', 'Deck', Disc3],
                 ['library', 'Library', Library],
                 ['stats', 'Stats', BarChart2],
-                ['sync', 'Sync', Radio],
+                ['sync', 'Devices', Radio],
               ] as const
             ).map(([id, label, Icon]) => (
               <button
@@ -1400,6 +2055,7 @@ export function App() {
 
       <EqualizerRack
         open={eqRackOpen}
+        studioMode={studioMode}
         config={eqConfig}
         presets={eqPresets}
         activePresetName={activeEqPreset}
@@ -1412,11 +2068,16 @@ export function App() {
 
       <TagEditorModal
         track={editingTrack}
+        studioMode={studioMode}
         initialComment={editingTrackComment}
         onClose={() => setEditingTrack(null)}
         onSave={handleSaveTags}
         onApplyOnlineMatch={handleEnrichTrack}
       />
+
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <ToastBanner message={toast} />
 
       {isDraggingFiles && (
         <div className="drop-overlay" aria-live="polite">

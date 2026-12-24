@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, BookmarkPlus, Sliders, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, BookmarkPlus, ChevronDown, ChevronRight, Sliders, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type {
   EqConfig,
@@ -17,6 +17,7 @@ export type RailTab = 'queue' | 'lyrics' | 'signal';
 
 interface EditorialRailProps {
   openMobile: boolean;
+  studioMode: boolean;
   onCloseMobile: () => void;
   activeTab: RailTab;
   onChangeTab: (tab: RailTab) => void;
@@ -32,6 +33,7 @@ interface EditorialRailProps {
   onSelectTrack: (trackId: string) => void;
   onMoveQueueItem: (index: number, delta: -1 | 1) => void;
   onRemoveQueueItem: (index: number) => void;
+  onClearQueue: () => void;
   onSaveQueuePlaylist: (name: string) => Promise<void>;
   onSeek: (sec: number) => void;
   speedPitchMode: SpeedPitchMode;
@@ -50,6 +52,7 @@ interface EditorialRailProps {
   onSelectEqPreset: (preset: EqPreset) => void;
   onOpenEqRack: () => void;
   sleepTimerStatus: SleepTimerStatus;
+  activeSleepMinutes: number | null;
   onChangeSleepTimer: (spec: SleepTimerSpec) => void;
 }
 
@@ -70,6 +73,7 @@ const SLEEP_OPTIONS: { label: string; spec: SleepTimerSpec; key: string }[] = [
 
 export function EditorialRail({
   openMobile,
+  studioMode,
   onCloseMobile,
   activeTab,
   onChangeTab,
@@ -85,6 +89,7 @@ export function EditorialRail({
   onSelectTrack,
   onMoveQueueItem,
   onRemoveQueueItem,
+  onClearQueue,
   onSaveQueuePlaylist,
   onSeek,
   speedPitchMode,
@@ -103,12 +108,17 @@ export function EditorialRail({
   onSelectEqPreset,
   onOpenEqRack,
   sleepTimerStatus,
+  activeSleepMinutes,
   onChangeSleepTimer,
 }: EditorialRailProps) {
   const [showLinerNotes, setShowLinerNotes] = useState(false);
   const [savingQueue, setSavingQueue] = useState(false);
   const [playlistName, setPlaylistName] = useState('');
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const activeLyricRef = useRef<HTMLDivElement | null>(null);
+
+  const hasNonDefaultAdvanced = Math.abs(speed - 1.0) > 0.01 || Math.abs(pitchSemitones) > 0.01;
+  const showAdvanced = studioMode || advancedOpen;
 
   const syncedLines = lyrics && lyrics.synced.length > 0 ? lyrics.synced : currentTrack.lyrics;
   const activeLyricIndex = syncedLines.reduce((acc, line, idx) => {
@@ -143,7 +153,7 @@ export function EditorialRail({
             className={`rail-tab ${activeTab === tab ? 'is-active' : ''}`}
             onClick={() => onChangeTab(tab)}
           >
-            {tab}
+            {tab === 'signal' ? (studioMode ? 'Signal' : 'Sound') : tab}
           </button>
         ))}
       </div>
@@ -162,8 +172,18 @@ export function EditorialRail({
           <div>
             <div className="signal-label-row" style={{ marginBottom: 10 }}>
               <span>Up Next ({queue.length})</span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <span>{formatTime(totalQueueSec)}</span>
+                {queue.length > 1 && (
+                  <button
+                    type="button"
+                    className="hardware-pill"
+                    onClick={onClearQueue}
+                    title="Clear upcoming songs"
+                  >
+                    Clear
+                  </button>
+                )}
                 <button
                   type="button"
                   className="hardware-pill"
@@ -255,7 +275,7 @@ export function EditorialRail({
                       className="font-mono"
                       style={{ fontSize: 10, color: 'var(--text-secondary)' }}
                     >
-                      {item.artist} · {item.codec}
+                      {item.artist} · {studioMode ? item.codec : formatTime(item.durationSec)}
                     </div>
                   </button>
 
@@ -298,10 +318,14 @@ export function EditorialRail({
             <div className="signal-label-row" style={{ marginBottom: 12, gap: 6, flexWrap: 'wrap' }}>
               <span>
                 {showLinerNotes
-                  ? 'Sleeve Notes'
-                  : lyrics?.source
+                  ? studioMode
+                    ? 'Sleeve Notes'
+                    : 'Notes'
+                  : studioMode && lyrics?.source
                     ? `Lyrics (${lyrics.source})`
-                    : 'Synced .LRC'}
+                    : studioMode
+                      ? 'Synced .LRC'
+                      : 'Lyrics'}
               </span>
               <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                 {!showLinerNotes && canImportLyrics && onFetchLyricsOnline && (
@@ -311,7 +335,7 @@ export function EditorialRail({
                     disabled={fetchingLyrics}
                     onClick={onFetchLyricsOnline}
                   >
-                    {fetchingLyrics ? 'Searching...' : 'Fetch Online'}
+                    {fetchingLyrics ? 'Searching...' : studioMode ? 'Fetch Online' : 'Find Online'}
                   </button>
                 )}
                 {!showLinerNotes && canImportLyrics && onImportLyrics && (
@@ -320,7 +344,7 @@ export function EditorialRail({
                     className="hardware-pill"
                     onClick={onImportLyrics}
                   >
-                    Import .LRC
+                    {studioMode ? 'Import .LRC' : 'Load .lrc'}
                   </button>
                 )}
                 <button
@@ -328,7 +352,7 @@ export function EditorialRail({
                   className="hardware-pill"
                   onClick={() => setShowLinerNotes((v) => !v)}
                 >
-                  {showLinerNotes ? 'View Lyrics' : 'Liner Notes'}
+                  {showLinerNotes ? 'View Lyrics' : studioMode ? 'Liner Notes' : 'Notes'}
                 </button>
               </div>
             </div>
@@ -401,12 +425,14 @@ export function EditorialRail({
               </pre>
             ) : fetchingLyrics ? (
               <p className="font-mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                Searching LRCLIB for synced lyrics...
+                {studioMode ? 'Searching LRCLIB for synced lyrics...' : 'Searching for lyrics...'}
               </p>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'flex-start' }}>
                 <p className="font-mono" style={{ fontSize: 11, color: 'var(--text-tertiary)', margin: 0 }}>
-                  No sidecar .lrc or embedded lyrics found for this track.
+                  {studioMode
+                    ? 'No sidecar .lrc or embedded lyrics found for this track.'
+                    : 'No lyrics found for this song yet.'}
                 </p>
                 {canImportLyrics && (
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -417,12 +443,12 @@ export function EditorialRail({
                         disabled={fetchingLyrics}
                         onClick={onFetchLyricsOnline}
                       >
-                        Fetch Online Lyrics
+                        {studioMode ? 'Fetch Online Lyrics' : 'Find Lyrics Online'}
                       </button>
                     )}
                     {onImportLyrics && (
                       <button type="button" className="hardware-pill" onClick={onImportLyrics}>
-                        Import .LRC File
+                        {studioMode ? 'Import .LRC File' : 'Load .lrc File'}
                       </button>
                     )}
                   </div>
@@ -436,72 +462,29 @@ export function EditorialRail({
           <div>
             <div className="signal-card">
               <div className="signal-label-row">
-                <span>Speed / Pitch Coupling</span>
-                <span style={{ color: 'var(--accent)' }}>
-                  {speedPitchMode === 'varispeed' ? 'LINKED TAPE' : 'INDEPENDENT'}
-                </span>
-              </div>
-              <div className="segmented-toggle" role="radiogroup" aria-label="Speed and pitch mode">
-                <button
-                  type="button"
-                  className={`segmented-option ${speedPitchMode === 'varispeed' ? 'is-active' : ''}`}
-                  onClick={() => onChangeSpeedPitchMode('varispeed')}
-                >
-                  Tape Varispeed
-                </button>
-                <button
-                  type="button"
-                  className={`segmented-option ${speedPitchMode === 'independent' ? 'is-active' : ''}`}
-                  onClick={() => onChangeSpeedPitchMode('independent')}
-                >
-                  Independent
+                <span>{studioMode ? 'Biquad Equalizer' : 'Equalizer'}</span>
+                <button type="button" className="hardware-pill is-active" onClick={onOpenEqRack}>
+                  <Sliders size={11} />
+                  <span>
+                    {studioMode
+                      ? eqConfig.enabled
+                        ? 'Rack (On)'
+                        : 'Open Rack'
+                      : eqConfig.enabled
+                        ? 'Customize (On)'
+                        : 'Customize'}
+                  </span>
                 </button>
               </div>
-            </div>
-
-            <div className="signal-card">
-              <PrecisionFader
-                label="Playback Speed"
-                value={speed}
-                min={0.5}
-                max={2.0}
-                step={0.05}
-                ticks={['0.50×', '1.00×', '1.50×', '2.00×']}
-                formatValue={(v) => `${v.toFixed(2)}×`}
-                onChange={onChangeSpeed}
-              />
-              {speedPitchMode === 'independent' ? (
-                <PrecisionFader
-                  label="Pitch Shift"
-                  value={pitchSemitones}
-                  min={-12}
-                  max={12}
-                  step={0.5}
-                  ticks={['-12 st', '0 st', '+12 st']}
-                  formatValue={(v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} st`}
-                  onChange={onChangePitch}
-                />
-              ) : (
-                <div className="font-mono" style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>
-                  VARISPEED: {(12 * Math.log2(speed)).toFixed(2)} st coupled pitch shift
-                </div>
-              )}
-            </div>
-
-            <div className="signal-card">
-              <div className="signal-label-row">
-                <span>ReplayGain Target</span>
-                <span>{currentTrack.replayGainDb.toFixed(1)} dB</span>
-              </div>
-              <div className="segmented-toggle">
-                {(['off', 'track', 'album'] as ReplayGainMode[]).map((mode) => (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {eqPresets.map((preset) => (
                   <button
-                    key={mode}
+                    key={preset.name}
                     type="button"
-                    className={`segmented-option ${replayGain === mode ? 'is-active' : ''}`}
-                    onClick={() => onChangeReplayGain(mode)}
+                    className={`hardware-pill ${activeEqPreset === preset.name && eqConfig.enabled ? 'is-active' : ''}`}
+                    onClick={() => onSelectEqPreset(preset)}
                   >
-                    {mode}
+                    {preset.name}
                   </button>
                 ))}
               </div>
@@ -509,8 +492,14 @@ export function EditorialRail({
 
             <div className="signal-card">
               <div className="signal-label-row">
-                <span>Gapless / Crossfade</span>
-                <span>{crossfadeMs === 0 ? 'GAPLESS 0s' : `${(crossfadeMs / 1000).toFixed(0)}s FADE`}</span>
+                <span>{studioMode ? 'Gapless / Crossfade' : 'Crossfade'}</span>
+                <span>
+                  {crossfadeMs === 0
+                    ? studioMode
+                      ? 'GAPLESS 0s'
+                      : 'OFF'
+                    : `${(crossfadeMs / 1000).toFixed(0)}s`}
+                </span>
               </div>
               <div className="segmented-toggle">
                 {CROSSFADE_OPTIONS.map((opt) => (
@@ -528,28 +517,6 @@ export function EditorialRail({
 
             <div className="signal-card">
               <div className="signal-label-row">
-                <span>Biquad Equalizer</span>
-                <button type="button" className="hardware-pill is-active" onClick={onOpenEqRack}>
-                  <Sliders size={11} />
-                  <span>{eqConfig.enabled ? 'Rack (On)' : 'Open Rack'}</span>
-                </button>
-              </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                {eqPresets.map((preset) => (
-                  <button
-                    key={preset.name}
-                    type="button"
-                    className={`hardware-pill ${activeEqPreset === preset.name && eqConfig.enabled ? 'is-active' : ''}`}
-                    onClick={() => onSelectEqPreset(preset)}
-                  >
-                    {preset.name}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="signal-card" style={{ borderBottom: 'none' }}>
-              <div className="signal-label-row">
                 <span>Sleep Timer</span>
                 <span style={{ color: sleepBadge !== 'OFF' ? 'var(--accent)' : undefined }}>
                   {sleepBadge}
@@ -559,7 +526,10 @@ export function EditorialRail({
                 {SLEEP_OPTIONS.map((opt) => {
                   const isSelected =
                     (opt.key === 'off' && sleepTimerStatus.mode === 'off') ||
-                    (opt.key === 'end' && sleepTimerStatus.mode === 'end_of_track');
+                    (opt.key === 'end' && sleepTimerStatus.mode === 'end_of_track') ||
+                    (sleepTimerStatus.mode === 'minutes' &&
+                      activeSleepMinutes !== null &&
+                      opt.key === String(activeSleepMinutes));
                   return (
                     <button
                       key={opt.label}
@@ -573,6 +543,118 @@ export function EditorialRail({
                 })}
               </div>
             </div>
+
+            {!studioMode && (
+              <div style={{ paddingTop: 12 }}>
+                <button
+                  type="button"
+                  className="signal-label-row"
+                  style={{ width: '100%', cursor: 'pointer', padding: '4px 0' }}
+                  onClick={() => setAdvancedOpen((v) => !v)}
+                  aria-expanded={showAdvanced}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    {showAdvanced ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    <span>Advanced Audio</span>
+                    {hasNonDefaultAdvanced && (
+                      <span
+                        className="hardware-led is-live"
+                        style={{ width: 6, height: 6 }}
+                        title="Custom speed or pitch active"
+                      />
+                    )}
+                  </span>
+                  <span style={{ color: 'var(--text-tertiary)' }}>
+                    {showAdvanced ? 'Hide' : 'Speed, Pitch & Leveling'}
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {showAdvanced && (
+              <>
+                <div className="signal-card">
+                  <div className="signal-label-row">
+                    <span>{studioMode ? 'Speed / Pitch Coupling' : 'Speed & Pitch Mode'}</span>
+                    <span style={{ color: 'var(--accent)' }}>
+                      {speedPitchMode === 'varispeed'
+                        ? studioMode
+                          ? 'LINKED TAPE'
+                          : 'LINKED'
+                        : 'INDEPENDENT'}
+                    </span>
+                  </div>
+                  <div className="segmented-toggle" role="radiogroup" aria-label="Speed and pitch mode">
+                    <button
+                      type="button"
+                      className={`segmented-option ${speedPitchMode === 'varispeed' ? 'is-active' : ''}`}
+                      onClick={() => onChangeSpeedPitchMode('varispeed')}
+                    >
+                      {studioMode ? 'Tape Varispeed' : 'Linked'}
+                    </button>
+                    <button
+                      type="button"
+                      className={`segmented-option ${speedPitchMode === 'independent' ? 'is-active' : ''}`}
+                      onClick={() => onChangeSpeedPitchMode('independent')}
+                    >
+                      Independent
+                    </button>
+                  </div>
+                </div>
+
+                <div className="signal-card">
+                  <PrecisionFader
+                    label="Playback Speed"
+                    value={speed}
+                    min={0.5}
+                    max={2.0}
+                    step={0.05}
+                    defaultValue={1.0}
+                    ticks={['0.50×', '1.00×', '1.50×', '2.00×']}
+                    formatValue={(v) => `${v.toFixed(2)}×`}
+                    onChange={onChangeSpeed}
+                  />
+                  {speedPitchMode === 'independent' ? (
+                    <PrecisionFader
+                      label="Pitch Shift"
+                      value={pitchSemitones}
+                      min={-12}
+                      max={12}
+                      step={0.5}
+                      defaultValue={0}
+                      ticks={['-12 st', '0 st', '+12 st']}
+                      formatValue={(v) => `${v > 0 ? '+' : ''}${v.toFixed(1)} st`}
+                      onChange={onChangePitch}
+                    />
+                  ) : (
+                    <div className="font-mono" style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>
+                      {studioMode
+                        ? `VARISPEED: ${(12 * Math.log2(speed)).toFixed(2)} st coupled pitch shift`
+                        : `Linked pitch: ${(12 * Math.log2(speed)).toFixed(1)} semitones`}
+                    </div>
+                  )}
+                </div>
+
+                <div className="signal-card" style={{ borderBottom: 'none' }}>
+                  <div className="signal-label-row">
+                    <span>{studioMode ? 'ReplayGain Target' : 'Volume Normalization'}</span>
+                    {studioMode && <span>{currentTrack.replayGainDb.toFixed(1)} dB</span>}
+                  </div>
+                  <div className="segmented-toggle">
+                    {(['off', 'track', 'album'] as ReplayGainMode[]).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        className={`segmented-option ${replayGain === mode ? 'is-active' : ''}`}
+                        onClick={() => onChangeReplayGain(mode)}
+                      >
+                        {mode}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         )}
       </div>

@@ -10,6 +10,7 @@ import type { DisplayTrack } from './SleeveArtwork';
 
 interface TagEditorModalProps {
   track: DisplayTrack | null;
+  studioMode?: boolean;
   initialComment?: string | null;
   onClose: () => void;
   onSave: (trackId: string, patch: TrackTagUpdate) => Promise<void>;
@@ -18,6 +19,7 @@ interface TagEditorModalProps {
 
 export function TagEditorModal({
   track,
+  studioMode = false,
   initialComment,
   onClose,
   onSave,
@@ -73,6 +75,15 @@ export function TagEditorModal({
     if (!track || commentDirtyRef.current) return;
     setComment(initialComment ?? '');
   }, [track, initialComment]);
+
+  useEffect(() => {
+    if (!track) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [track, onClose]);
 
   if (!track) return null;
 
@@ -200,11 +211,13 @@ export function TagEditorModal({
           }}
         >
           <div>
-            <div className="track-kicker">
-              <span>LOFTY METADATA WRITER / ON-DISK TAGS</span>
-            </div>
-            <h2 className="font-editorial" style={{ margin: '4px 0 0', fontSize: 26, fontWeight: 400 }}>
-              Edit Sleeve Tags
+            {studioMode && (
+              <div className="track-kicker">
+                <span>LOFTY METADATA WRITER / ON-DISK TAGS</span>
+              </div>
+            )}
+            <h2 className="font-editorial" style={{ margin: studioMode ? '4px 0 0' : 0, fontSize: 26, fontWeight: 400 }}>
+              {studioMode ? 'Edit Sleeve Tags' : 'Edit Song Info'}
             </h2>
           </div>
           <button type="button" className="win-btn" onClick={onClose} aria-label="Close tag editor">
@@ -223,8 +236,8 @@ export function TagEditorModal({
           }}
         >
           <div className="signal-label-row">
-            <span>Online Metadata &amp; Cover Lookup</span>
-            <span>ITUNES / MUSICBRAINZ</span>
+            <span>{studioMode ? 'Online Metadata & Cover Lookup' : 'Find Info & Cover Online'}</span>
+            {studioMode && <span>ITUNES / MUSICBRAINZ</span>}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
             <input
@@ -300,7 +313,15 @@ export function TagEditorModal({
                     onClick={() => void handleApplyCandidate(m, idx)}
                   >
                     <Sparkles size={11} />
-                    <span>{applyingMatchIdx === idx ? 'EMBEDDING...' : 'APPLY & EMBED'}</span>
+                    <span>
+                      {applyingMatchIdx === idx
+                        ? studioMode
+                          ? 'EMBEDDING...'
+                          : 'SAVING...'
+                        : studioMode
+                          ? 'APPLY & EMBED'
+                          : 'APPLY'}
+                    </span>
                   </button>
                 </div>
               ))}
@@ -379,7 +400,7 @@ export function TagEditorModal({
               onClick={() => void handleSubmit()}
             >
               <Save size={13} />
-              <span>{saving ? 'SAVING...' : 'WRITE TAGS'}</span>
+              <span>{saving ? 'SAVING...' : studioMode ? 'WRITE TAGS' : 'SAVE'}</span>
             </button>
           </div>
         </div>
