@@ -21,6 +21,7 @@ import {
 
 interface SyncViewProps {
   isTauri: boolean;
+  studioMode?: boolean;
   targetOs: string;
   onTrackMirrored?: () => void;
   onStreamStarted?: (track: RemoteTrackInfo) => void;
@@ -28,6 +29,7 @@ interface SyncViewProps {
 
 export function SyncView({
   isTauri,
+  studioMode = false,
   targetOs,
   onTrackMirrored,
   onStreamStarted,
@@ -144,20 +146,20 @@ export function SyncView({
       <div className="page-masthead">
         <div>
           <div className="track-kicker" style={{ marginBottom: 6 }}>
-            <span>MDNS-SD + AXUM / ZERO-CLOUD LAN SYNC</span>
+            <span>{studioMode ? 'MDNS-SD + AXUM / ZERO-CLOUD LAN SYNC' : 'WI-FI SYNC · NO CLOUD'}</span>
           </div>
-          <h1 className="page-title">Local Network Sync</h1>
+          <h1 className="page-title">{studioMode ? 'Local Network Sync' : 'Sync Devices'}</h1>
         </div>
 
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <span className="hardware-pill is-active">
             <Radio size={11} />
-            <span>{isTauri ? 'mDNS + Axum Live' : 'Browser Preview'}</span>
+            <span>{isTauri ? (studioMode ? 'mDNS + Axum Live' : 'Wi-Fi Ready') : 'Preview'}</span>
           </span>
           {isTauri && (
             <button type="button" className="hardware-pill" onClick={() => void refreshAll()}>
               <RefreshCw size={11} />
-              <span>Discover Peers</span>
+              <span>{studioMode ? 'Discover Peers' : 'Refresh'}</span>
             </button>
           )}
         </div>
@@ -190,7 +192,7 @@ export function SyncView({
           }}
         >
           <div className="signal-label-row">
-            <span>This Node</span>
+            <span>{studioMode ? 'This Node' : 'This Device'}</span>
             <Laptop size={14} />
           </div>
           <div className="font-editorial" style={{ fontSize: 26 }}>
@@ -258,11 +260,11 @@ export function SyncView({
           }}
         >
           <div className="signal-label-row">
-            <span>Direct LAN Pairing</span>
+            <span>{studioMode ? 'Direct LAN Pairing' : 'Pair Manually'}</span>
             <Wifi size={14} />
           </div>
           <div className="font-editorial" style={{ fontSize: 22 }}>
-            Connect to Windows or Android Node
+            {studioMode ? 'Connect to Windows or Android Node' : 'Connect Another Device'}
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 90px', gap: 8 }}>
             <input
@@ -319,7 +321,13 @@ export function SyncView({
             </button>
           </div>
           <div className="font-mono" style={{ fontSize: 10, color: 'var(--text-tertiary)' }}>
-            Devices on the same Wi-Fi also appear automatically below via mDNS (<code>_plinth._tcp.local.</code>).
+            {studioMode ? (
+              <>
+                Devices on the same Wi-Fi also appear automatically below via mDNS (<code>_plinth._tcp.local.</code>).
+              </>
+            ) : (
+              'Devices on the same Wi-Fi appear automatically below.'
+            )}
           </div>
         </div>
       </div>
@@ -328,7 +336,7 @@ export function SyncView({
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div className="signal-label-row">
           <span>Discovered &amp; Paired Devices ({peers.length})</span>
-          <span>CONFLICT-FREE LWW SYNC</span>
+          {studioMode && <span>CONFLICT-FREE LWW SYNC</span>}
         </div>
 
         {peers.length === 0 ? (
@@ -508,7 +516,7 @@ export function SyncView({
                           onClick={() => void handleMirrorTrack(trk)}
                         >
                           <Download size={10} />
-                          <span>Mirror</span>
+                          <span>{studioMode ? 'Mirror' : 'Download'}</span>
                         </button>
                       </div>
                     </td>

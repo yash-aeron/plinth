@@ -9,6 +9,8 @@ import {
 
 interface StatsViewProps {
   isTauri: boolean;
+  studioMode?: boolean;
+  onPlayTrack?: (trackId: string) => void;
 }
 
 const RANGES: { id: ListeningRange; label: string; factor: number }[] = [
@@ -116,9 +118,10 @@ function buildMockReport(range: ListeningRange): ListeningStatsReport {
   };
 }
 
-export function StatsView({ isTauri }: StatsViewProps) {
+export function StatsView({ isTauri, studioMode = false, onPlayTrack }: StatsViewProps) {
   const [range, setRange] = useState<ListeningRange>('days30');
   const [rankTab, setRankTab] = useState<RankTab>('artists');
+  const [showFormatDetails, setShowFormatDetails] = useState(false);
   const [report, setReport] = useState<ListeningStatsReport>(() => buildMockReport('days30'));
 
   const loadStats = useCallback(async () => {
@@ -181,11 +184,13 @@ export function StatsView({ isTauri }: StatsViewProps) {
           <div className="track-kicker" style={{ marginBottom: 6 }}>
             <span>
               {isTauri
-                ? 'LISTENING LEDGER / 100% LOCAL SQLITE ANALYTICS'
-                : 'LISTENING LEDGER / BROWSER PREVIEW'}
+                ? studioMode
+                  ? 'LISTENING LEDGER / 100% LOCAL SQLITE ANALYTICS'
+                  : 'PRIVATE & OFFLINE'
+                : 'LISTENING INSIGHTS / PREVIEW'}
             </span>
           </div>
-          <h1 className="page-title">Listening Report</h1>
+          <h1 className="page-title">{studioMode ? 'Listening Report' : 'Listening Insights'}</h1>
         </div>
 
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -344,44 +349,58 @@ export function StatsView({ isTauri }: StatsViewProps) {
               Play tracks for at least 5 seconds to populate local listening rankings.
             </div>
           ) : (
-            rankingRows.map((row, i) => (
-              <div
-                key={row.key}
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 5,
-                  paddingBottom: 8,
-                  borderBottom: '1px solid var(--border-hairline)',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 10 }}>
-                  <span className="font-editorial" style={{ fontSize: 18 }}>
-                    <span className="font-mono" style={{ fontSize: 10, color: 'var(--text-tertiary)', marginRight: 8 }}>
-                      {String(i + 1).padStart(2, '0')}
-                    </span>
-                    {row.primary}
-                    {row.secondary && (
-                      <span className="font-mono" style={{ fontSize: 10, color: 'var(--text-secondary)', marginLeft: 8 }}>
-                        {row.secondary}
+            rankingRows.map((row, i) => {
+              const playableId = rankTab === 'tracks' && onPlayTrack ? row.key : null;
+              return (
+                <div
+                  key={row.key}
+                  onClick={playableId ? () => onPlayTrack?.(playableId) : undefined}
+                  role={playableId ? 'button' : undefined}
+                  tabIndex={playableId ? 0 : undefined}
+                  onKeyDown={
+                    playableId
+                      ? (e) => {
+                          if (e.key === 'Enter' || e.key === ' ') onPlayTrack?.(playableId);
+                        }
+                      : undefined
+                  }
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 5,
+                    paddingBottom: 8,
+                    borderBottom: '1px solid var(--border-hairline)',
+                    cursor: playableId ? 'pointer' : undefined,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 10 }}>
+                    <span className="font-editorial" style={{ fontSize: 18 }}>
+                      <span className="font-mono" style={{ fontSize: 10, color: 'var(--text-tertiary)', marginRight: 8 }}>
+                        {String(i + 1).padStart(2, '0')}
                       </span>
-                    )}
-                  </span>
-                  <span className="font-mono" style={{ fontSize: 11, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
-                    {row.plays} · {(row.ms / 3_600_000).toFixed(1)}h
-                  </span>
+                      {row.primary}
+                      {row.secondary && (
+                        <span className="font-mono" style={{ fontSize: 10, color: 'var(--text-secondary)', marginLeft: 8 }}>
+                          {row.secondary}
+                        </span>
+                      )}
+                    </span>
+                    <span className="font-mono" style={{ fontSize: 11, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                      {row.plays} · {(row.ms / 3_600_000).toFixed(1)}h
+                    </span>
+                  </div>
+                  <div style={{ height: 2, background: 'var(--border-hairline)' }}>
+                    <div
+                      style={{
+                        height: '100%',
+                        width: `${Math.max(4, Math.round((row.ms / maxRankMs) * 100))}%`,
+                        background: i === 0 ? 'var(--accent)' : 'var(--text-primary)',
+                      }}
+                    />
+                  </div>
                 </div>
-                <div style={{ height: 2, background: 'var(--border-hairline)' }}>
-                  <div
-                    style={{
-                      height: '100%',
-                      width: `${Math.max(4, Math.round((row.ms / maxRankMs) * 100))}%`,
-                      background: i === 0 ? 'var(--accent)' : 'var(--text-primary)',
-                    }}
-                  />
-                </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       </div>
@@ -398,11 +417,22 @@ export function StatsView({ isTauri }: StatsViewProps) {
         }}
       >
         <div className="signal-label-row">
-          <span>Library Health &amp; Signal Format Integrity</span>
-          <span>
-            {report.libraryHealth.losslessTracks}/{report.libraryHealth.totalTracks} LOSSLESS (
-            {report.libraryHealth.losslessRatioPct.toFixed(0)}%)
-          </span>
+          <span>{studioMode ? 'Library Health & Signal Format Integrity' : 'Audio Quality'}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span>
+              {report.libraryHealth.losslessTracks}/{report.libraryHealth.totalTracks} LOSSLESS (
+              {report.libraryHealth.losslessRatioPct.toFixed(0)}%)
+            </span>
+            {!studioMode && (
+              <button
+                type="button"
+                className="hardware-pill"
+                onClick={() => setShowFormatDetails((v) => !v)}
+              >
+                {showFormatDetails ? 'Hide Details' : 'Format Details'}
+              </button>
+            )}
+          </div>
         </div>
         <div style={{ height: 8, background: 'var(--border-hairline)', display: 'flex' }}>
           <div
@@ -414,34 +444,36 @@ export function StatsView({ isTauri }: StatsViewProps) {
           <div style={{ flex: 1, background: 'var(--accent-amber)' }} />
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 18 }}>
-          {[
-            { title: 'Codecs', items: report.libraryHealth.codecBreakdown },
-            { title: 'Sample Rates', items: report.libraryHealth.sampleRateBreakdown },
-            { title: 'Bitrate Tiers', items: report.libraryHealth.bitrateBreakdown },
-          ].map((group) => (
-            <div key={group.title} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <span className="tech-spec-label">{group.title}</span>
-              {group.items.map((item) => (
-                <div
-                  key={item.label}
-                  className="font-mono"
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    fontSize: 11,
-                    color: 'var(--text-secondary)',
-                    borderBottom: '1px solid var(--border-hairline)',
-                    paddingBottom: 4,
-                  }}
-                >
-                  <span>{item.label}</span>
-                  <span>{item.count}</span>
-                </div>
-              ))}
-            </div>
-          ))}
-        </div>
+        {(studioMode || showFormatDetails) && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 18 }}>
+            {[
+              { title: 'Codecs', items: report.libraryHealth.codecBreakdown },
+              { title: 'Sample Rates', items: report.libraryHealth.sampleRateBreakdown },
+              { title: 'Bitrate Tiers', items: report.libraryHealth.bitrateBreakdown },
+            ].map((group) => (
+              <div key={group.title} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <span className="tech-spec-label">{group.title}</span>
+                {group.items.map((item) => (
+                  <div
+                    key={item.label}
+                    className="font-mono"
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: 11,
+                      color: 'var(--text-secondary)',
+                      borderBottom: '1px solid var(--border-hairline)',
+                      paddingBottom: 4,
+                    }}
+                  >
+                    <span>{item.label}</span>
+                    <span>{item.count}</span>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Local Editorial Recap Cards */}
